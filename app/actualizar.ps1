@@ -57,14 +57,18 @@ function Vigilar {
     if ($fallos -ge 2) { $fallos = 0; try { $rendido = -not (Reiniciar) } catch { $rendido = $true } }
   }
 }
-# El icono del escritorio abria el mando directamente y daba error si estaba apagado: ahora abre esperar.html
+# El icono del escritorio abre esperar.html y lleva el dibujo del raton. Si alguien lo ha borrado, no se vuelve a poner
 function Icono {
-  $e = [Environment]::GetFolderPath('Desktop'); $url = Join-Path $e 'Mando PC.url'
-  if ((Test-Path $url) -and (Test-Path (Join-Path $dir 'esperar.html'))) {
-    $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $e 'Mando PC.lnk'))
-    $s.TargetPath = Join-Path $dir 'esperar.html'; $s.Save()
-    Remove-Item $url
-  }
+  $png = Join-Path $dir 'raton.png'; $ico = Join-Path $dir 'raton.ico'; $html = Join-Path $dir 'esperar.html'
+  if (-not (Test-Path $png) -or -not (Test-Path $html)) { return }
+  # Un .ico es una cabecera de 22 bytes seguida del PNG de 256 x 256
+  $p = [IO.File]::ReadAllBytes($png)
+  [IO.File]::WriteAllBytes($ico, [byte[]](0,0,1,0,1,0, 0,0,0,0,1,0,32,0) + [BitConverter]::GetBytes([int]$p.Length) + [BitConverter]::GetBytes(22) + $p)
+  $e = [Environment]::GetFolderPath('Desktop'); $url = Join-Path $e 'Mando PC.url'; $lnk = Join-Path $e 'Mando PC.lnk'
+  if (-not ((Test-Path $url) -or (Test-Path $lnk))) { return }
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+  if ($s.TargetPath -ne $html -or $s.IconLocation -ne "$ico,0") { $s.TargetPath = $html; $s.IconLocation = "$ico,0"; $s.Save() }
+  if ((Test-Path $url) -and (Test-Path $lnk)) { Remove-Item $url }
 }
 function Copiar($de, $a) { Get-ChildItem -LiteralPath $de -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $a $_.Name) -Force } }
 function Vaciar($d) { if (Test-Path $d) { Remove-Item -Recurse -Force $d }; [void](New-Item -ItemType Directory $d) }

@@ -1,13 +1,14 @@
 {
- "version": 9,
+ "version": 10,
  "files": {
   "servidor.ps1": "169356a04387de6dff6b592f221fb62ffa4e013154253b596743218305bcfa93",
   "servidor.cs": "4c37308ce676109299f8a7085b165fa3b2178f32634729d6bf612bd48fa30dbf",
-  "actualizar.ps1": "ee8d1638ba6f425b96f5ec125ba02f7d18280c75bfe7f829e9cc148cae3f5bd7",
+  "actualizar.ps1": "2b6eb5323a413891ff8e1c9064766adb943b681df144bb1f5359dd259537d317",
   "desinstalar.ps1": "20de4f8c8d415011ed06147ce12bdd0a4ffc570f8ab2eed1adb29ec12f2c558c",
   "mando.html": "55ba1f72e0a61980d0c0b190be91780bfcc9b513393aaa721bcbb90cae754dae",
   "conectar.html": "c2b1aec9e7f786eff8a08d4b4a3d1c2aa3b71a5f9a6b02957c851a1ebbe36b99",
   "esperar.html": "47d45585db25088d7fed30214ce192c8f231c92b82be85668c7b5b16a025b7ee",
-  "icono.png": "a0d2eef9a0337b7a677071988a0a03ce5d7a840b487bf1b731af778083c5143b"
+  "icono.png": "a0d2eef9a0337b7a677071988a0a03ce5d7a840b487bf1b731af778083c5143b",
+  "raton.png": "27bb620adaa6224ebcf285d8d8ffc0b0eaffe49b7d7d1c11ab787cb12ff3dd6a"
  }
 }
