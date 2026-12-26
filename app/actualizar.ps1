@@ -1,5 +1,6 @@
 # Busca versiones nuevas en GitHub cada 5 minutos y las instala. Si la nueva no arranca, vuelve a la anterior.
-param([switch]$Una)
+# Entre una vez y otra vigila el mando cada 30 segundos y lo vuelve a encender si se ha apagado.
+param([switch]$Una, [int]$Espera = 20, [int]$Cada = 30)
 $ErrorActionPreference = 'Stop'
 $dir = $PSScriptRoot
 $api = 'https://raw.githubusercontent.com/Crisar96/mando-pc-amigos'
@@ -33,16 +34,37 @@ $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 function Lanzar($f) {
   Start-Process $ps -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + (Join-Path $dir $f) + '"')
 }
+function Encendido { try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 8765); $c.Close(); return $true } catch { return $false } }
 function Reiniciar {
-  if ($env:MANDO_TEST) { return ([IO.File]::ReadAllText((Join-Path $dir 'servidor.ps1')) -notmatch 'ROTO') }
+  if ($env:MANDO_TEST) { [IO.File]::AppendAllText((Join-Path $dir 'reinicios.txt'), 'x'); return ([IO.File]::ReadAllText((Join-Path $dir 'servidor.ps1')) -notmatch 'ROTO') }
   Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*MandoPC\servidor.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
   Start-Sleep -Seconds 1
   Lanzar 'servidor.ps1'
   for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 500
-    try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 8765); $c.Close(); return $true } catch { }
+    if (Encendido) { return $true }
   }
   return $false
+}
+# Espera hasta la siguiente busqueda. Dos fallos seguidos: el mando esta apagado (uno solo puede ser que aun este arrancando).
+function Vigilar {
+  $fallos = 0; $rendido = $false
+  for ($i = 0; $i -lt 10; $i++) {
+    Start-Sleep -Seconds $Cada
+    if ($rendido) { continue }
+    if (Encendido) { $fallos = 0; continue }
+    $fallos++
+    if ($fallos -ge 2) { $fallos = 0; try { $rendido = -not (Reiniciar) } catch { $rendido = $true } }
+  }
+}
+# El icono del escritorio abria el mando directamente y daba error si estaba apagado: ahora abre esperar.html
+function Icono {
+  $e = [Environment]::GetFolderPath('Desktop'); $url = Join-Path $e 'Mando PC.url'
+  if ((Test-Path $url) -and (Test-Path (Join-Path $dir 'esperar.html'))) {
+    $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $e 'Mando PC.lnk'))
+    $s.TargetPath = Join-Path $dir 'esperar.html'; $s.Save()
+    Remove-Item $url
+  }
 }
 function Copiar($de, $a) { Get-ChildItem -LiteralPath $de -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $a $_.Name) -Force } }
 function Vaciar($d) { if (Test-Path $d) { Remove-Item -Recurse -Force $d }; [void](New-Item -ItemType Directory $d) }
@@ -81,7 +103,7 @@ function Revisar {
   return $false
 }
 
-if (-not $Una) { Start-Sleep -Seconds 20 }
+if (-not $Una) { try { Icono } catch { }; Start-Sleep -Seconds $Espera }
 while ($true) {
   try {
     if (Revisar) { if (-not $Una) { Lanzar 'actualizar.ps1' }; exit }
@@ -93,5 +115,5 @@ while ($true) {
     if ($Una) { "error $c $($_.Exception.Message)" }
   }
   if ($Una) { exit }
-  Start-Sleep -Seconds 300
+  Vigilar
 }

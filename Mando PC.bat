@@ -16,7 +16,7 @@ try {
   }
   Write-Host 'Instalando Mando PC...'
   Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { ($_.CommandLine -like '*MandoPC\servidor.ps1*' -or $_.CommandLine -like '*MandoPC\actualizar.ps1*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-  foreach ($f in 'manifest.json','actualizar.ps1','servidor.ps1','servidor.cs','mando.html','conectar.html','desinstalar.ps1') { [IO.File]::WriteAllText((Join-Path $dir $f), (Sec $f), $u8) }
+  foreach ($f in 'manifest.json','actualizar.ps1','servidor.ps1','servidor.cs','mando.html','conectar.html','esperar.html','desinstalar.ps1') { [IO.File]::WriteAllText((Join-Path $dir $f), (Sec $f), $u8) }
   [IO.File]::WriteAllBytes((Join-Path $dir 'icono.png'), [Convert]::FromBase64String((Sec 'icono.png').Trim()))
   $k = Join-Path $dir 'clave.txt'
   if (-not (Test-Path $k)) { [IO.File]::WriteAllText($k, [Guid]::NewGuid().ToString('N').Substring(0, 12)) }
@@ -31,7 +31,10 @@ try {
   $sh = New-Object -ComObject WScript.Shell
   $s = $sh.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) 'Mando PC.lnk'))
   $s.TargetPath = $ps; $s.Arguments = $arg; $s.WindowStyle = 7; $s.Save()
-  [IO.File]::WriteAllText((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Mando PC.url'), "[InternetShortcut]`r`nURL=http://localhost:8765/conectar`r`n")
+  $e = [Environment]::GetFolderPath('Desktop')
+  $s = $sh.CreateShortcut((Join-Path $e 'Mando PC.lnk'))
+  $s.TargetPath = Join-Path $dir 'esperar.html'; $s.Save()
+  Remove-Item -ErrorAction SilentlyContinue (Join-Path $e 'Mando PC.url')
   $s = $sh.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Desinstalar Mando PC.lnk'))
   $s.TargetPath = $ps; $s.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $dir 'desinstalar.ps1') + '"'; $s.Save()
 
@@ -273,7 +276,8 @@ namespace MandoPC {
 #---FIN servidor.cs---
 #---actualizar.ps1---
 # Busca versiones nuevas en GitHub cada 5 minutos y las instala. Si la nueva no arranca, vuelve a la anterior.
-param([switch]$Una)
+# Entre una vez y otra vigila el mando cada 30 segundos y lo vuelve a encender si se ha apagado.
+param([switch]$Una, [int]$Espera = 20, [int]$Cada = 30)
 $ErrorActionPreference = 'Stop'
 $dir = $PSScriptRoot
 $api = 'https://raw.githubusercontent.com/Crisar96/mando-pc-amigos'
@@ -307,16 +311,37 @@ $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 function Lanzar($f) {
   Start-Process $ps -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + (Join-Path $dir $f) + '"')
 }
+function Encendido { try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 8765); $c.Close(); return $true } catch { return $false } }
 function Reiniciar {
-  if ($env:MANDO_TEST) { return ([IO.File]::ReadAllText((Join-Path $dir 'servidor.ps1')) -notmatch 'ROTO') }
+  if ($env:MANDO_TEST) { [IO.File]::AppendAllText((Join-Path $dir 'reinicios.txt'), 'x'); return ([IO.File]::ReadAllText((Join-Path $dir 'servidor.ps1')) -notmatch 'ROTO') }
   Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*MandoPC\servidor.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
   Start-Sleep -Seconds 1
   Lanzar 'servidor.ps1'
   for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 500
-    try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 8765); $c.Close(); return $true } catch { }
+    if (Encendido) { return $true }
   }
   return $false
+}
+# Espera hasta la siguiente busqueda. Dos fallos seguidos: el mando esta apagado (uno solo puede ser que aun este arrancando).
+function Vigilar {
+  $fallos = 0; $rendido = $false
+  for ($i = 0; $i -lt 10; $i++) {
+    Start-Sleep -Seconds $Cada
+    if ($rendido) { continue }
+    if (Encendido) { $fallos = 0; continue }
+    $fallos++
+    if ($fallos -ge 2) { $fallos = 0; try { $rendido = -not (Reiniciar) } catch { $rendido = $true } }
+  }
+}
+# El icono del escritorio abria el mando directamente y daba error si estaba apagado: ahora abre esperar.html
+function Icono {
+  $e = [Environment]::GetFolderPath('Desktop'); $url = Join-Path $e 'Mando PC.url'
+  if ((Test-Path $url) -and (Test-Path (Join-Path $dir 'esperar.html'))) {
+    $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $e 'Mando PC.lnk'))
+    $s.TargetPath = Join-Path $dir 'esperar.html'; $s.Save()
+    Remove-Item $url
+  }
 }
 function Copiar($de, $a) { Get-ChildItem -LiteralPath $de -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $a $_.Name) -Force } }
 function Vaciar($d) { if (Test-Path $d) { Remove-Item -Recurse -Force $d }; [void](New-Item -ItemType Directory $d) }
@@ -355,7 +380,7 @@ function Revisar {
   return $false
 }
 
-if (-not $Una) { Start-Sleep -Seconds 20 }
+if (-not $Una) { try { Icono } catch { }; Start-Sleep -Seconds $Espera }
 while ($true) {
   try {
     if (Revisar) { if (-not $Una) { Lanzar 'actualizar.ps1' }; exit }
@@ -367,14 +392,14 @@ while ($true) {
     if ($Una) { "error $c $($_.Exception.Message)" }
   }
   if ($Una) { exit }
-  Start-Sleep -Seconds 300
+  Vigilar
 }
 
 #---FIN actualizar.ps1---
 #---desinstalar.ps1---
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { ($_.CommandLine -like '*MandoPC\servidor.ps1*' -or $_.CommandLine -like '*MandoPC\actualizar.ps1*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 try { Start-Process netsh.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList 'advfirewall firewall delete rule name="Mando PC"' } catch { }
-Remove-Item -ErrorAction SilentlyContinue (Join-Path ([Environment]::GetFolderPath('Startup')) 'Mando PC.lnk'), (Join-Path ([Environment]::GetFolderPath('Startup')) 'Mando PC actualizaciones.lnk'), (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Mando PC.url'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'Desinstalar Mando PC.lnk')
+Remove-Item -ErrorAction SilentlyContinue (Join-Path ([Environment]::GetFolderPath('Startup')) 'Mando PC.lnk'), (Join-Path ([Environment]::GetFolderPath('Startup')) 'Mando PC actualizaciones.lnk'), (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Mando PC.url'), (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Mando PC.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'Desinstalar Mando PC.lnk')
 Set-Location $env:TEMP
 Remove-Item -Recurse -Force (Join-Path $env:LOCALAPPDATA 'MandoPC')
 
@@ -478,7 +503,7 @@ html[data-t]{background:var(--base)}[data-t] body{background:none;color:var(--fg
 .corto #bg::before{content:"";position:absolute;left:0;right:0;bottom:0;height:110px;background:linear-gradient(transparent,var(--base))}
 
 </style><script>try{document.documentElement.dataset.t=localStorage.getItem('tema')}catch(e){}if(!/^(aurora|perla|rosa)$/.test(document.documentElement.dataset.t))document.documentElement.dataset.t='aurora'</script></head><body><div id="bg"></div><div id="sat" style="position:fixed;top:0;width:0;height:env(safe-area-inset-top);visibility:hidden"></div><div id="app">
-<header><div class="tabs" role="tablist"><button role="tab" data-v="simple">Simple</button><button role="tab" data-v="raton">Ratón</button></div>
+<header><div class="tabs" role="tablist"><button role="tab" data-v="simple">Vídeo</button><button role="tab" data-v="raton">Ratón</button></div>
 <button id="pw" aria-label="Apagar y otras opciones"><svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button></header>
 <div id="s" role="status"></div>
 <div id="simple">
@@ -616,7 +641,7 @@ $('pw').onclick=menu;$('ov').onclick=function(e){if(e.target==this)close_()};
 <li><b>Crea el icono</b> en la pantalla del móvil, para abrirlo como una app:
 <div class="m"><div><b>iPhone (Safari)</b>Toca Compartir (si no lo ves, está en los tres puntos «···»), baja y elige <b>Añadir a pantalla de inicio</b>. Luego toca <b>Añadir</b>.</div>
 <div><b>Android (Chrome)</b>Toca los tres puntos «⋮» de arriba, elige <b>Añadir a pantalla de inicio</b> y confirma.</div></div></li>
-<li>Abre el mando desde ese icono. En <b>Simple</b> tienes los botones para ver vídeos; en <b>Ratón</b>, el ratón y el teclado.</li></ol>
+<li>Abre el mando desde ese icono. En <b>Vídeo</b> tienes los botones para ver vídeos; en <b>Ratón</b>, el ratón y el teclado.</li></ol>
 <div class="pie"><p>El ordenador tiene que estar encendido y con tu sesión de Windows iniciada.</p><p>Si algún día el mando deja de conectar, abre «Mando PC» en el escritorio de este ordenador, escanea el código otra vez y vuelve a crear el icono.</p><p>Versión __VER__. __ESTADO__</p></div></main>
 <script>//---------------------------------------------------------------------
 //
@@ -2918,19 +2943,30 @@ var qrcode = function() {
 </script><script>var u='__URL__';if(u){document.getElementById('u').textContent=u;var q=qrcode(0,'M');q.addData(u);q.make();document.getElementById('q').innerHTML=q.createSvgTag({cellSize:4,margin:8,scalable:true})}else{document.getElementById('q').remove();document.getElementById('u').textContent='El ordenador no está conectado a la red. Conéctalo y recarga esta página.'}</script></body></html>
 
 #---FIN conectar.html---
+#---esperar.html---
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Mando PC</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#14171c;color:#f2f0ea;font:18px/1.5 "Segoe UI",system-ui,sans-serif;text-align:center}main{padding:32px;max-width:560px}h1{margin:0 0 8px}p{margin:0 0 8px;color:#a9b0ba}a{color:#37dd9d}i{display:block;width:44px;height:44px;margin:0 auto 24px;border:4px solid #2b313a;border-top-color:#37dd9d;border-radius:50%;animation:g 1s linear infinite}@keyframes g{to{transform:rotate(1turn)}}.mal i{display:none}[hidden]{display:none}</style></head><body><main id="m"><i></i>
+<div id="a"><h1>El mando se está encendiendo…</h1><p>Se abrirá solo. Suele tardar unos segundos y, como mucho, un par de minutos.</p></div>
+<div id="b" hidden><h1>El mando no responde</h1><p>Reinicia el ordenador y vuelve a abrir «Mando PC». Si sigue igual, ejecuta otra vez el instalador.</p><p>Mientras tanto, esta página lo sigue intentando. También puedes <a href="http://localhost:8765/conectar">probar a abrirlo ahora</a>.</p></div></main>
+<script>var u='http://localhost:8765/conectar',t0=Date.now();
+function mira(){fetch(u,{mode:'no-cors',cache:'no-store'}).then(function(){location.replace(u)},function(){if(Date.now()-t0>150000){document.getElementById('a').hidden=true;document.getElementById('b').hidden=false;document.getElementById('m').className='mal'}setTimeout(mira,1000)})}
+mira()</script></body></html>
+
+#---FIN esperar.html---
 #---icono.png---
 iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAADF0lEQVR4nO3cy1HcQABF0cbljLwgEMJhTRiE4FAIgVy8aIoCM2/+Uv/OWU+NpKlbb6SNHh7fXwsc8qv1CdAvcRCJg0gcROIgEgeROIjEQSQOInEQiYNIHETiIBIHkTiIxEEkDiJxEImDSBxE4iASB5E4iMRBJA4icRCJg0gcROIgEgeROIjEQSQOInEQiYNIHETiIBIHkTiIxEEkDiJxEImDSBxE4iASB5E4iMRBJA6i3/sf8u3p5c/f5/2Pu523p5dzPnbyqu/1PffSZjnO/BVoq9nfytvTi0Q61/ieQx89a39DakK61T6OSh8d6iWOYkL601EclT760V0cxYR0o8c4Kn00128cxYS01nUclT5aGSCOYkIaGSOOSh87GymOYkL2NVgclT72MWQcxYTsYtQ4Kn1sauw4ignZ0vBxVPrYwiRxFBOygXniqPRxR7PFUUzI/UwYR6WP200bRzEhN5s5jkofV5s/jmJCrrVEHJU+LrVQHMWEXGitOCp9nGnFOIoJOc+icVT6OG7pOIoJOWr1OCp9HCSODybkJ3F8o4+vxPE/E/JJHIfpo4jjCBMijhNW7kMcpy07IQ1eUjucyV6pez7LccKyZRTLccTKWVSW4zBlFMvxkyw+WY5vlPGV5fggi58sRynKCFZfDlkcsfRyKOO4RZdDFudYcTmUcaa1lkMWF1loOZRxqSWWQxbXmX85lHG1mZdDFjeadjmUcbsJl0MW9zLbcijjjuZZDlnc3STLoYwtDL8cstjO2MuhjE2Nuhyy2MGQy6GMfQy2HLLY00jLoYydjbEcsmhigOVQRitdL4cs2up3OZTRXI/LIYtOdLccyuhHR8shi970shzK6FD75ZBFtxovhzJ61mw5ZNG/NsuhjCE8PL6/tj4HOtXL0wodEgeROIjEQSQOInEQiYNIHETiIBIHkTiIxEEkDiJxEImDSBxE4iASB5E4iMRBJA4icRCJg0gcROIgEgeROIjEQSQOInEQiYNIHETiIBIHkTiIxEEkDiJxEImDSBxE4iASB5E4iMRBJA4icRCJg0gcRP8Acc+m1/l1zZ8AAAAASUVORK5CYII=
 #---FIN icono.png---
 #---manifest.json---
 {
- "version": 8,
+ "version": 9,
  "files": {
   "servidor.ps1": "169356a04387de6dff6b592f221fb62ffa4e013154253b596743218305bcfa93",
   "servidor.cs": "4c37308ce676109299f8a7085b165fa3b2178f32634729d6bf612bd48fa30dbf",
-  "actualizar.ps1": "fffafeed19199b009e5142ec1a95307453ba096252ab0c42574a60dffb477f71",
-  "desinstalar.ps1": "7aebfb40217713c5fc35fae2dcd8f14f6cd5954cf7ca4202e5432904545c8ff8",
-  "mando.html": "d3e1ee86f360200b274ef81fce1ebed6c573a60d62f08c0db7701038254fc620",
-  "conectar.html": "d78d0738faee1b05b460b8663c8828948857c552d464c7d2fdaa1745039586b9",
+  "actualizar.ps1": "ee8d1638ba6f425b96f5ec125ba02f7d18280c75bfe7f829e9cc148cae3f5bd7",
+  "desinstalar.ps1": "20de4f8c8d415011ed06147ce12bdd0a4ffc570f8ab2eed1adb29ec12f2c558c",
+  "mando.html": "55ba1f72e0a61980d0c0b190be91780bfcc9b513393aaa721bcbb90cae754dae",
+  "conectar.html": "c2b1aec9e7f786eff8a08d4b4a3d1c2aa3b71a5f9a6b02957c851a1ebbe36b99",
+  "esperar.html": "47d45585db25088d7fed30214ce192c8f231c92b82be85668c7b5b16a025b7ee",
   "icono.png": "a0d2eef9a0337b7a677071988a0a03ce5d7a840b487bf1b731af778083c5143b"
  }
 }
