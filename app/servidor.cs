@@ -30,7 +30,7 @@ namespace MandoPC {
     static int clients;
 
     public static void Run(string d, string t, string v, int p, bool tst) {
-      dir = d; token = t; ver = v; port = p; test = tst;
+      dir = d; token = t; ver = v; port = p; test = tst; Pantalla.Dir = d;
       if (test) Log("INPUT " + Marshal.SizeOf(typeof(Input)));
       TcpListener l = new TcpListener(IPAddress.Any, port);
       l.Start();
@@ -44,7 +44,8 @@ namespace MandoPC {
         th.IsBackground = true; th.Start();
       }
     }
-    static void Log(string s) { lock (gate) File.AppendAllText(Path.Combine(dir, "test.log"), s + "\n"); }
+    public static bool Prueba { get { return test; } }
+    public static void Log(string s) { lock (gate) File.AppendAllText(Path.Combine(dir, "test.log"), s + "\n"); }
 
     // ---------- red ----------
     static string GetIp() {
@@ -82,13 +83,13 @@ namespace MandoPC {
         Send(st, "200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(t));
       } else if (path == root) Send(st, "200 OK", "text/html; charset=utf-8", File.ReadAllBytes(Path.Combine(dir, "mando.html")));
       else if (path == root + "icono.png") Send(st, "200 OK", "image/png", File.ReadAllBytes(Path.Combine(dir, "icono.png")));
-      else if (path == root + "ws" && Head(req, "Sec-WebSocket-Key") != "") {
+      else if ((path == root + "ws" || path == root + "ver") && Head(req, "Sec-WebSocket-Key") != "") {
         string acc;
         using (SHA1 sha = SHA1.Create()) acc = Convert.ToBase64String(sha.ComputeHash(Encoding.ASCII.GetBytes(Head(req, "Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
         byte[] h = Encoding.ASCII.GetBytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acc + "\r\n\r\n");
         st.Write(h, 0, h.Length);
         c.ReceiveTimeout = 20000;
-        Session(st);
+        if (path == root + "ver") Pantalla.Sesion(c, st); else Session(st);
       } else Send(st, "404 Not Found", "text/plain", new byte[0]);
     }
     static byte[] Read(Stream st, int n) {
@@ -96,25 +97,32 @@ namespace MandoPC {
       while (o < n) { int r = st.Read(b, o, n - o); if (r <= 0) throw new IOException(); o += r; }
       return b;
     }
-    static void Frame(Stream st, int op, byte[] d) { // solo respuestas cortas (<126)
-      byte[] f = new byte[d.Length + 2]; f[0] = (byte)(0x80 | op); f[1] = (byte)d.Length;
-      Array.Copy(d, 0, f, 2, d.Length); st.Write(f, 0, f.Length);
+    public static void Trama(Stream st, int op, byte[] d) {
+      int n = d.Length, c = n < 126 ? 2 : n < 65536 ? 4 : 10; byte[] f = new byte[n + c]; f[0] = (byte)(0x80 | op);
+      if (c == 2) f[1] = (byte)n; else { f[1] = (byte)(c == 4 ? 126 : 127); for (int i = 0; i < 4 && i < c - 2; i++) f[c - 1 - i] = (byte)(n >> (8 * i)); }
+      Array.Copy(d, 0, f, c, n); st.Write(f, 0, f.Length);
+    }
+    public static void Texto(Stream st, string s) { Trama(st, 1, Encoding.ASCII.GetBytes(s)); }
+    // Siguiente mensaje de texto del movil, o null si se ha ido
+    public static string Leer(Stream st) {
+      while (true) {
+        byte[] h = Read(st, 2); int op = h[0] & 15, len = h[1] & 127;
+        if ((h[1] & 128) == 0 || (h[0] & 128) == 0) return null;
+        if (len == 126) { byte[] e = Read(st, 2); len = e[0] * 256 + e[1]; } else if (len == 127) return null;
+        byte[] mask = Read(st, 4), d = Read(st, len);
+        for (int i = 0; i < len; i++) d[i] ^= mask[i & 3];
+        if (op == 8) return null;
+        if (op == 9) { if (len < 126) Trama(st, 10, d); continue; }
+        if (op == 1 && len > 0) return Encoding.UTF8.GetString(d);
+      }
     }
     static void Session(Stream st) {
       bool[] held = new bool[2];
       try {
         while (true) {
-          byte[] h = Read(st, 2); int op = h[0] & 15, len = h[1] & 127;
-          if ((h[1] & 128) == 0 || (h[0] & 128) == 0) return;
-          if (len == 126) { byte[] e = Read(st, 2); len = e[0] * 256 + e[1]; } else if (len == 127) return;
-          byte[] mask = Read(st, 4), d = Read(st, len);
-          for (int i = 0; i < len; i++) d[i] ^= mask[i & 3];
-          if (op == 8) return;
-          if (op == 9) { if (len < 126) Frame(st, 10, d); continue; }
-          if (op != 1 || len == 0) continue;
-          string r = null;
-          try { r = Command(Encoding.UTF8.GetString(d), held); } catch (FormatException) { } catch (OverflowException) { } catch (IndexOutOfRangeException) { }
-          if (r != null) Frame(st, 1, Encoding.ASCII.GetBytes(r));
+          string m = Leer(st), r = null; if (m == null) return;
+          try { r = Command(m, held); } catch (FormatException) { } catch (OverflowException) { } catch (IndexOutOfRangeException) { }
+          if (r != null) Texto(st, r);
         }
       } finally { for (int i = 0; i < 2; i++) if (held[i]) Button(i, false); }
     }
@@ -123,10 +131,12 @@ namespace MandoPC {
     static int Num(string s) { return int.Parse(s, CultureInfo.InvariantCulture); }
     static int Clamp(int v, int m) { return Math.Max(-m, Math.Min(m, v)); }
     static string Command(string s, bool[] held) {
+      if (s[0] != 'h') { if (Pantalla.Bloqueado && s[0] != 'u') return "w"; Pantalla.Tocado = Environment.TickCount; }
       string a = s.Substring(1); string[] p = a.Split(',');
       switch (s[0]) {
         case 'h': return "h" + ver;
         case 'm': Mouse(Clamp(Num(p[0]), 3000), Clamp(Num(p[1]), 3000), 0, 1); break;
+        case 'a': Mover(p); break;
         case 's': Mouse(0, 0, Clamp(Num(p[0]), 2400), 0x800); break;
         case 'd': { int b = Num(a); held[b] = true; Button(b, true); break; }
         case 'u': { int b = Num(a); if (held[b]) { held[b] = false; Button(b, false); } break; }
@@ -143,7 +153,8 @@ namespace MandoPC {
       if (test) { foreach (Input i in l) Log(i.type == 0 ? "raton " + i.u.m.dx + " " + i.u.m.dy + " " + (int)i.u.m.data + " f" + i.u.m.flags : "tecla " + i.u.k.vk + " s" + i.u.k.scan + " f" + i.u.k.flags); return; }
       SendInput((uint)l.Count, l.ToArray(), Marshal.SizeOf(typeof(Input)));
     }
-    static void Mouse(int x, int y, int data, uint flags) {
+    static void Mover(string[] p) { Sistema.Mover(Num(p[0]), Math.Max(0, Math.Min(65535, Num(p[1]))), Math.Max(0, Math.Min(65535, Num(p[2])))); }
+    public static void Mouse(int x, int y, int data, uint flags) {
       Input i = new Input(); i.type = 0; i.u.m.dx = x; i.u.m.dy = y; i.u.m.data = unchecked((uint)data); i.u.m.flags = flags;
       List<Input> l = new List<Input>(); l.Add(i); Emit(l);
     }

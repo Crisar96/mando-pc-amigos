@@ -16,7 +16,7 @@ try {
   }
   Write-Host 'Instalando Mando PC...'
   Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { ($_.CommandLine -like '*MandoPC\servidor.ps1*' -or $_.CommandLine -like '*MandoPC\actualizar.ps1*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-  foreach ($f in 'manifest.json','actualizar.ps1','servidor.ps1','servidor.cs','mando.html','conectar.html','esperar.html','desinstalar.ps1') { [IO.File]::WriteAllText((Join-Path $dir $f), (Sec $f), $u8) }
+  foreach ($f in 'manifest.json','actualizar.ps1','servidor.ps1','servidor.cs','pantalla.cs','mando.html','conectar.html','esperar.html','desinstalar.ps1') { [IO.File]::WriteAllText((Join-Path $dir $f), (Sec $f), $u8) }
   foreach ($f in 'icono.png','raton.png') { [IO.File]::WriteAllBytes((Join-Path $dir $f), [Convert]::FromBase64String((Sec $f).Trim())) }
   # Un .ico es una cabecera de 22 bytes seguida del PNG de 256 x 256
   $p = [IO.File]::ReadAllBytes((Join-Path $dir 'raton.png')); $ico = Join-Path $dir 'raton.ico'
@@ -61,8 +61,8 @@ try {
 #---servidor.ps1---
 $ErrorActionPreference = 'Stop'
 $token = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'clave.txt')).Trim()
-$code = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'servidor.cs'))
-if ($env:MANDO_TEST) { Add-Type -TypeDefinition $code -CompilerOptions '/langversion:5' } else { Add-Type -TypeDefinition $code }
+$code = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'servidor.cs')) + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'pantalla.cs'))
+if ($env:MANDO_TEST) { Add-Type -TypeDefinition $code -CompilerOptions '/langversion:5', '/define:MANDO_PRUEBA' } else { Add-Type -TypeDefinition $code -ReferencedAssemblies System.Drawing, System.Windows.Forms, System.Numerics }
 $ver = [string]([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'manifest.json')) | ConvertFrom-Json).version
 [MandoPC.Servidor]::Run($PSScriptRoot, $token, $ver, 8765, [bool]$env:MANDO_TEST)
 
@@ -100,7 +100,7 @@ namespace MandoPC {
     static int clients;
 
     public static void Run(string d, string t, string v, int p, bool tst) {
-      dir = d; token = t; ver = v; port = p; test = tst;
+      dir = d; token = t; ver = v; port = p; test = tst; Pantalla.Dir = d;
       if (test) Log("INPUT " + Marshal.SizeOf(typeof(Input)));
       TcpListener l = new TcpListener(IPAddress.Any, port);
       l.Start();
@@ -114,7 +114,8 @@ namespace MandoPC {
         th.IsBackground = true; th.Start();
       }
     }
-    static void Log(string s) { lock (gate) File.AppendAllText(Path.Combine(dir, "test.log"), s + "\n"); }
+    public static bool Prueba { get { return test; } }
+    public static void Log(string s) { lock (gate) File.AppendAllText(Path.Combine(dir, "test.log"), s + "\n"); }
 
     // ---------- red ----------
     static string GetIp() {
@@ -152,13 +153,13 @@ namespace MandoPC {
         Send(st, "200 OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(t));
       } else if (path == root) Send(st, "200 OK", "text/html; charset=utf-8", File.ReadAllBytes(Path.Combine(dir, "mando.html")));
       else if (path == root + "icono.png") Send(st, "200 OK", "image/png", File.ReadAllBytes(Path.Combine(dir, "icono.png")));
-      else if (path == root + "ws" && Head(req, "Sec-WebSocket-Key") != "") {
+      else if ((path == root + "ws" || path == root + "ver") && Head(req, "Sec-WebSocket-Key") != "") {
         string acc;
         using (SHA1 sha = SHA1.Create()) acc = Convert.ToBase64String(sha.ComputeHash(Encoding.ASCII.GetBytes(Head(req, "Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
         byte[] h = Encoding.ASCII.GetBytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acc + "\r\n\r\n");
         st.Write(h, 0, h.Length);
         c.ReceiveTimeout = 20000;
-        Session(st);
+        if (path == root + "ver") Pantalla.Sesion(c, st); else Session(st);
       } else Send(st, "404 Not Found", "text/plain", new byte[0]);
     }
     static byte[] Read(Stream st, int n) {
@@ -166,25 +167,32 @@ namespace MandoPC {
       while (o < n) { int r = st.Read(b, o, n - o); if (r <= 0) throw new IOException(); o += r; }
       return b;
     }
-    static void Frame(Stream st, int op, byte[] d) { // solo respuestas cortas (<126)
-      byte[] f = new byte[d.Length + 2]; f[0] = (byte)(0x80 | op); f[1] = (byte)d.Length;
-      Array.Copy(d, 0, f, 2, d.Length); st.Write(f, 0, f.Length);
+    public static void Trama(Stream st, int op, byte[] d) {
+      int n = d.Length, c = n < 126 ? 2 : n < 65536 ? 4 : 10; byte[] f = new byte[n + c]; f[0] = (byte)(0x80 | op);
+      if (c == 2) f[1] = (byte)n; else { f[1] = (byte)(c == 4 ? 126 : 127); for (int i = 0; i < 4 && i < c - 2; i++) f[c - 1 - i] = (byte)(n >> (8 * i)); }
+      Array.Copy(d, 0, f, c, n); st.Write(f, 0, f.Length);
+    }
+    public static void Texto(Stream st, string s) { Trama(st, 1, Encoding.ASCII.GetBytes(s)); }
+    // Siguiente mensaje de texto del movil, o null si se ha ido
+    public static string Leer(Stream st) {
+      while (true) {
+        byte[] h = Read(st, 2); int op = h[0] & 15, len = h[1] & 127;
+        if ((h[1] & 128) == 0 || (h[0] & 128) == 0) return null;
+        if (len == 126) { byte[] e = Read(st, 2); len = e[0] * 256 + e[1]; } else if (len == 127) return null;
+        byte[] mask = Read(st, 4), d = Read(st, len);
+        for (int i = 0; i < len; i++) d[i] ^= mask[i & 3];
+        if (op == 8) return null;
+        if (op == 9) { if (len < 126) Trama(st, 10, d); continue; }
+        if (op == 1 && len > 0) return Encoding.UTF8.GetString(d);
+      }
     }
     static void Session(Stream st) {
       bool[] held = new bool[2];
       try {
         while (true) {
-          byte[] h = Read(st, 2); int op = h[0] & 15, len = h[1] & 127;
-          if ((h[1] & 128) == 0 || (h[0] & 128) == 0) return;
-          if (len == 126) { byte[] e = Read(st, 2); len = e[0] * 256 + e[1]; } else if (len == 127) return;
-          byte[] mask = Read(st, 4), d = Read(st, len);
-          for (int i = 0; i < len; i++) d[i] ^= mask[i & 3];
-          if (op == 8) return;
-          if (op == 9) { if (len < 126) Frame(st, 10, d); continue; }
-          if (op != 1 || len == 0) continue;
-          string r = null;
-          try { r = Command(Encoding.UTF8.GetString(d), held); } catch (FormatException) { } catch (OverflowException) { } catch (IndexOutOfRangeException) { }
-          if (r != null) Frame(st, 1, Encoding.ASCII.GetBytes(r));
+          string m = Leer(st), r = null; if (m == null) return;
+          try { r = Command(m, held); } catch (FormatException) { } catch (OverflowException) { } catch (IndexOutOfRangeException) { }
+          if (r != null) Texto(st, r);
         }
       } finally { for (int i = 0; i < 2; i++) if (held[i]) Button(i, false); }
     }
@@ -193,10 +201,12 @@ namespace MandoPC {
     static int Num(string s) { return int.Parse(s, CultureInfo.InvariantCulture); }
     static int Clamp(int v, int m) { return Math.Max(-m, Math.Min(m, v)); }
     static string Command(string s, bool[] held) {
+      if (s[0] != 'h') { if (Pantalla.Bloqueado && s[0] != 'u') return "w"; Pantalla.Tocado = Environment.TickCount; }
       string a = s.Substring(1); string[] p = a.Split(',');
       switch (s[0]) {
         case 'h': return "h" + ver;
         case 'm': Mouse(Clamp(Num(p[0]), 3000), Clamp(Num(p[1]), 3000), 0, 1); break;
+        case 'a': Mover(p); break;
         case 's': Mouse(0, 0, Clamp(Num(p[0]), 2400), 0x800); break;
         case 'd': { int b = Num(a); held[b] = true; Button(b, true); break; }
         case 'u': { int b = Num(a); if (held[b]) { held[b] = false; Button(b, false); } break; }
@@ -213,7 +223,8 @@ namespace MandoPC {
       if (test) { foreach (Input i in l) Log(i.type == 0 ? "raton " + i.u.m.dx + " " + i.u.m.dy + " " + (int)i.u.m.data + " f" + i.u.m.flags : "tecla " + i.u.k.vk + " s" + i.u.k.scan + " f" + i.u.k.flags); return; }
       SendInput((uint)l.Count, l.ToArray(), Marshal.SizeOf(typeof(Input)));
     }
-    static void Mouse(int x, int y, int data, uint flags) {
+    static void Mover(string[] p) { Sistema.Mover(Num(p[0]), Math.Max(0, Math.Min(65535, Num(p[1]))), Math.Max(0, Math.Min(65535, Num(p[2])))); }
+    public static void Mouse(int x, int y, int data, uint flags) {
       Input i = new Input(); i.type = 0; i.u.m.dx = x; i.u.m.dy = y; i.u.m.data = unchecked((uint)data); i.u.m.flags = flags;
       List<Input> l = new List<Input>(); l.Add(i); Emit(l);
     }
@@ -277,10 +288,332 @@ namespace MandoPC {
 }
 
 #---FIN servidor.cs---
+#---pantalla.cs---
+
+// ---------- apartado Pantalla: ver el ordenador en el movil ----------
+// Se compila junto a servidor.cs. La imagen solo va a moviles autorizados desde el propio ordenador, y va cifrada:
+// el movil y el ordenador acuerdan una clave (Diffie-Hellman) que no viaja por la wifi. El navegador no da cifrado sin https.
+namespace MandoPC {
+  using System.Numerics;
+#if !MANDO_PRUEBA
+  using System.Drawing;
+  using System.Drawing.Drawing2D;
+  using System.Drawing.Imaging;
+  using System.Windows.Forms;
+#endif
+
+  public static class Pantalla {
+    // true: el permiso solo se puede dar con el raton o el teclado del ordenador, porque se ignora el mando mientras se pregunta.
+    // false: tambien se puede aceptar con el raton de la app.
+    const bool SoloEnElOrdenador = true;
+    // Grupo 14 de la RFC 3526
+    static readonly BigInteger P = Hex("FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3BE39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA051015728E5A8AACAA68FFFFFFFFFFFFFFFF");
+    static readonly object llave = new object();
+    static readonly List<string> viendo = new List<string>(), cortados = new List<string>();
+    static bool preguntando; static DateTime espera = DateTime.MinValue;
+    public static string Dir;
+    public static volatile int Tocado; // ultimo momento en que se uso el mando
+
+    public static bool Bloqueado { get { return SoloEnElOrdenador && preguntando; } }
+    static BigInteger Hex(string s) { return BigInteger.Parse("0" + s, NumberStyles.HexNumber, CultureInfo.InvariantCulture); }
+    static string Hex(byte[] b) { return BitConverter.ToString(b).Replace("-", "").ToLowerInvariant(); }
+    static string Hex(BigInteger n) { return n.ToString("x", CultureInfo.InvariantCulture).TrimStart('0'); }
+    static byte[] Sha(string s) { using (SHA256 h = SHA256.Create()) return h.ComputeHash(Encoding.ASCII.GetBytes(s)); }
+    static string Azar(int n) { byte[] b = new byte[n]; using (RandomNumberGenerator r = RandomNumberGenerator.Create()) r.GetBytes(b); return Hex(b); }
+
+    // moviles.txt: una linea por movil autorizado (id,clave,nombre)
+    static string Archivo { get { return Path.Combine(Dir, "moviles.txt"); } }
+    static List<string> Lineas(string sin) {
+      List<string> l = new List<string>();
+      if (File.Exists(Archivo)) foreach (string x in File.ReadAllLines(Archivo)) if (x.Length > 0 && !x.StartsWith(sin + ",")) l.Add(x);
+      return l;
+    }
+    static string ClaveDe(string id) {
+      lock (llave) { foreach (string x in Lineas("-")) { string[] p = x.Split(','); if (p.Length == 3 && p[0] == id) return p[1]; } return null; }
+    }
+    static void Guardar(string id, string clave, string nombre) {
+      lock (llave) { List<string> l = Lineas(id); if (clave != null) l.Add(id + "," + clave + "," + nombre); cortados.Remove(id); File.WriteAllLines(Archivo, l.ToArray()); }
+    }
+    // Boton Cortar (uno, o todos con null): deja de ver la pantalla y tendra que volver a pedir permiso
+    public static void Cortar(string uno) {
+      lock (llave) foreach (string id in new List<string>(viendo)) if (uno == null || id == uno) { Guardar(id, null, null); if (!cortados.Contains(id)) cortados.Add(id); }
+    }
+    // Lista para el aviso: id y nombre de cada movil que esta mirando
+    static void Avisar() {
+      List<string[]> l = new List<string[]>();
+      foreach (string id in viendo) {
+        if (l.Exists(delegate(string[] x) { return x[0] == id; })) continue;
+        string n = "M\u00f3vil"; foreach (string x in Lineas("-")) { string[] p = x.Split(','); if (p.Length == 3 && p[0] == id) n = p[2]; }
+        string b = n; for (int i = 2; l.Exists(delegate(string[] x) { return x[1] == n; }); i++) n = b + " " + i;
+        l.Add(new string[] { id, n });
+      }
+      Sistema.Aviso(l);
+    }
+
+    public static void Sesion(TcpClient c, Stream st) {
+      string id = null, clave = null, sal = null; bool dentro = false; Cifra cifra = null; Camara cam = null;
+      try {
+        while (true) {
+          string s = Servidor.Leer(st); if (s == null) return;
+          if (s.Length == 0) continue;
+          string a = s.Substring(1);
+          if (s[0] == 'a' && !dentro) {
+            id = a; clave = ClaveDe(a);
+            if (clave == null) { Servidor.Texto(st, "n"); continue; }
+            sal = Azar(16); Servidor.Texto(st, "r" + sal);
+          } else if (s[0] == 'p' && !dentro && sal != null) {
+            if (a != Hex(Sha(clave + sal + "prueba"))) { sal = null; Servidor.Texto(st, "n"); continue; }
+            dentro = true; cifra = new Cifra(Sha(clave + sal + "clave")); cam = new Camara();
+            lock (llave) { viendo.Add(id); cortados.Remove(id); Avisar(); }
+            Servidor.Texto(st, "o");
+          } else if (s[0] == 'd' && !dentro) Pedir(c, st, a);
+          else if (s[0] == 'n' && dentro) {
+            string[] p = a.Split(',');
+            if (!Imagen(c, st, cam, cifra, id, int.Parse(p[0], CultureInfo.InvariantCulture), int.Parse(p[1], CultureInfo.InvariantCulture))) return;
+          }
+        }
+      } finally {
+        if (cam != null) cam.Dispose();
+        if (dentro) lock (llave) { viendo.Remove(id); Avisar(); }
+      }
+    }
+
+    static void Pedir(TcpClient c, Stream st, string a) {
+      string[] p = a.Split(',');
+      if (p.Length != 3 || !Regex.IsMatch(p[0], "^[0-9a-f]{32}$") || !Regex.IsMatch(p[1], "^[A-Za-z0-9 ]{1,20}$") || !Regex.IsMatch(p[2], "^[0-9a-f]{1,512}$")) return;
+      BigInteger suyo = Hex(p[2]); if (suyo < 2 || suyo > P - 2) return;
+      lock (llave) { if (preguntando || DateTime.UtcNow < espera) { Servidor.Texto(st, "z"); return; } preguntando = true; }
+      bool si = false, ido = false;
+      try {
+        BigInteger mio = Hex(Azar(32));
+        string clave = Hex(Sha(Hex(BigInteger.ModPow(suyo, mio, P))));
+        byte[] h = Sha(clave + "codigo"); string cod = (((h[0] << 8) | h[1]) % 10000).ToString("0000", CultureInfo.InvariantCulture);
+        Servidor.Texto(st, "b" + Hex(BigInteger.ModPow(2, mio, P)));
+        // El movil no manda nada mientras espera: si llega algo es que se ha ido, y la pregunta se cierra sola
+        si = Sistema.Preguntar(p[1], cod, delegate() { try { ido = c.Client.Poll(0, SelectMode.SelectRead); } catch (Exception) { ido = true; } return ido; });
+        if (si) Guardar(p[0], clave, p[1]);
+      } finally { lock (llave) { preguntando = false; /* solo hace esperar si han dicho que no */ if (!si && !ido) espera = DateTime.UtcNow.AddSeconds(Servidor.Prueba ? 2 : 15); } }
+      Servidor.Texto(st, si ? "y" : "x");
+    }
+
+    // Contesta con la siguiente imagen distinta. Si nada cambia, a los 4 segundos manda solo la cabecera.
+    static bool Imagen(TcpClient c, Stream st, Camara cam, Cifra cifra, string id, int mon, int ancho) {
+      ancho = Math.Max(320, Math.Min(2560, ancho));
+      int t0 = Environment.TickCount;
+      while (true) {
+        lock (llave) if (cortados.Contains(id)) { Servidor.Texto(st, "q"); return false; }
+        if (c.Client.Poll(0, SelectMode.SelectRead)) return true; // el movil ha dicho algo, o se ha ido
+        int ini = Environment.TickCount;
+        byte[] d = cam.Foto(mon, ancho); // cabecera de 10 bytes y, si ha cambiado, el JPEG; null si no hay nada nuevo
+        if (cam.Oculta) { Servidor.Texto(st, "l"); Thread.Sleep(700); return true; }
+        if (d == null && ini - t0 > 4000) d = cam.Cabecera();
+        if (d != null) { Servidor.Trama(st, 2, cifra.Cifrar(d)); Thread.Sleep(Math.Max(0, 50 - (Environment.TickCount - ini))); return true; }
+        // Con la pantalla quieta mira menos veces, para no gastar ordenador
+        Thread.Sleep(ini - t0 > 1500 && Environment.TickCount - Tocado > 1500 ? 200 : 50);
+      }
+    }
+  }
+
+  // ChaCha20 (RFC 8439). Delante de cada mensaje van 4 bytes con su numero, que no se repite con la misma clave
+  public class Cifra {
+    readonly uint[] k = new uint[8]; uint n;
+    public Cifra(byte[] clave) { for (int i = 0; i < 8; i++) k[i] = BitConverter.ToUInt32(clave, i * 4); }
+    public byte[] Cifrar(byte[] d) {
+      byte[] r = new byte[d.Length + 4]; uint num = ++n; Buffer.BlockCopy(BitConverter.GetBytes(num), 0, r, 0, 4);
+      uint[] e = new uint[16], b = new uint[16]; byte[] f = new byte[64];
+      e[0] = 0x61707865; e[1] = 0x3320646e; e[2] = 0x79622d32; e[3] = 0x6b206574; Array.Copy(k, 0, e, 4, 8); e[13] = num;
+      for (int o = 0; o < d.Length; o += 64) {
+        Array.Copy(e, b, 16);
+        for (int i = 0; i < 10; i++) { Q(b, 0, 4, 8, 12); Q(b, 1, 5, 9, 13); Q(b, 2, 6, 10, 14); Q(b, 3, 7, 11, 15); Q(b, 0, 5, 10, 15); Q(b, 1, 6, 11, 12); Q(b, 2, 7, 8, 13); Q(b, 3, 4, 9, 14); }
+        unchecked { for (int i = 0; i < 16; i++) b[i] += e[i]; e[12]++; }
+        Buffer.BlockCopy(b, 0, f, 0, 64);
+        for (int i = 0, m = Math.Min(64, d.Length - o); i < m; i++) r[4 + o + i] = (byte)(d[o + i] ^ f[i]);
+      }
+      return r;
+    }
+    static void Q(uint[] x, int a, int b, int c, int d) {
+      unchecked {
+        uint t; x[a] += x[b]; t = x[d] ^ x[a]; x[d] = (t << 16) | (t >> 16); x[c] += x[d]; t = x[b] ^ x[c]; x[b] = (t << 12) | (t >> 20);
+        x[a] += x[b]; t = x[d] ^ x[a]; x[d] = (t << 8) | (t >> 24); x[c] += x[d]; t = x[b] ^ x[c]; x[b] = (t << 7) | (t >> 25);
+      }
+    }
+  }
+
+  public class Cabeza {
+    public static byte[] Hacer(int monitores, bool cursor, int x, int y, int ancho, int alto) {
+      return new byte[] { (byte)monitores, (byte)(cursor ? 1 : 0), (byte)(x >> 8), (byte)x, (byte)(y >> 8), (byte)y, (byte)(ancho >> 8), (byte)ancho, (byte)(alto >> 8), (byte)alto };
+    }
+  }
+
+#if MANDO_PRUEBA
+  // Pruebas sin Windows: la pantalla es captura.jpg y la respuesta a la pregunta, permiso.txt
+  public class Camara : IDisposable {
+    string antes = ""; public bool Oculta;
+    public byte[] Cabecera() { return Cabeza.Hacer(2, true, 32768, 32768, 1920, 1080); }
+    public byte[] Foto(int mon, int ancho) {
+      Oculta = File.Exists(Path.Combine(Pantalla.Dir, "oculta.txt"));
+      string f = Path.Combine(Pantalla.Dir, "captura.jpg"), v = mon + " " + ancho + " " + File.GetLastWriteTimeUtc(f).Ticks; if (v == antes) return null;
+      antes = v; Servidor.Log("foto " + mon + " " + ancho); byte[] a = Cabecera(), b = File.ReadAllBytes(f), r = new byte[a.Length + b.Length]; a.CopyTo(r, 0); b.CopyTo(r, a.Length); return r;
+    }
+    public void Dispose() { }
+  }
+  public static class Sistema {
+    public static void Aviso(List<string[]> l) { string s = "aviso"; foreach (string[] x in l) s += " " + x[1]; Servidor.Log(s); }
+    public static void Mover(int mon, int x, int y) { Servidor.Log("mover " + mon + " " + x + " " + y); }
+    public static bool Preguntar(string nombre, string cod, Func<bool> ido) {
+      Servidor.Log("pregunta " + nombre + " " + cod); string f = Path.Combine(Pantalla.Dir, "permiso.txt");
+      while (!File.Exists(f)) { if (ido()) { Servidor.Log("se ha ido"); return false; } Thread.Sleep(50); }
+      Thread.Sleep(50); string r = File.ReadAllText(f); File.Delete(f); return r == "si";
+    }
+  }
+#else
+  public class Camara : IDisposable {
+    [DllImport("msvcrt.dll", CallingConvention = CallingConvention.Cdecl)] static extern int memcmp(IntPtr a, IntPtr b, UIntPtr n);
+    static readonly ImageCodecInfo jpeg = Array.Find(ImageCodecInfo.GetImageEncoders(), delegate(ImageCodecInfo i) { return i.MimeType == "image/jpeg"; });
+    Bitmap uno, dos; Rectangle r; int anchoAntes, cx, cy, n; public bool Oculta;
+    public byte[] Cabecera() { return Cabeza.Hacer(n, cx >= 0, Math.Max(0, cx), Math.Max(0, cy), r.Width, r.Height); }
+    public byte[] Foto(int mon, int ancho) {
+      Sistema.Nitido();
+      Oculta = !Sistema.Accesible(); if (Oculta) { anchoAntes = 0; return null; }
+      List<Rectangle> l = Sistema.Monitores(); n = l.Count; if (n == 0) { Oculta = true; return null; }
+      Rectangle q = l[Math.Max(0, Math.Min(n - 1, mon))];
+      bool nuevo = q != r || ancho != anchoAntes || uno == null;
+      if (uno == null || q.Size != r.Size) { Soltar(); uno = new Bitmap(q.Width, q.Height, PixelFormat.Format32bppRgb); dos = new Bitmap(q.Width, q.Height, PixelFormat.Format32bppRgb); }
+      r = q;
+      try { using (Graphics g = Graphics.FromImage(uno)) g.CopyFromScreen(r.X, r.Y, 0, 0, r.Size, CopyPixelOperation.SourceCopy); }
+      catch (System.ComponentModel.Win32Exception) { Oculta = true; anchoAntes = 0; return null; } // Windows la acaba de proteger
+      Point c = Sistema.Cursor(); int x = -1, y = -1;
+      if (r.Contains(c)) { x = (int)((c.X - r.X) * 65535L / Math.Max(1, r.Width - 1)); y = (int)((c.Y - r.Y) * 65535L / Math.Max(1, r.Height - 1)); }
+      bool movido = x != cx || y != cy; cx = x; cy = y;
+      if (!nuevo && Iguales()) return movido ? Cabecera() : null;
+      anchoAntes = ancho; byte[] cab = Cabecera();
+      using (MemoryStream m = new MemoryStream()) using (EncoderParameters e = new EncoderParameters(1)) {
+        m.Write(cab, 0, cab.Length); e.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 60L);
+        if (ancho >= r.Width) uno.Save(m, jpeg, e);
+        else using (Bitmap b = new Bitmap(ancho, Math.Max(1, r.Height * ancho / r.Width), PixelFormat.Format24bppRgb)) {
+          using (Graphics g = Graphics.FromImage(b)) { g.CompositingMode = CompositingMode.SourceCopy; g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.PixelOffsetMode = PixelOffsetMode.Half; g.DrawImage(uno, 0, 0, b.Width, b.Height); }
+          b.Save(m, jpeg, e);
+        }
+        Bitmap t = uno; uno = dos; dos = t; return m.ToArray();
+      }
+    }
+    bool Iguales() {
+      Rectangle t = new Rectangle(0, 0, uno.Width, uno.Height);
+      BitmapData a = uno.LockBits(t, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb), b = dos.LockBits(t, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+      try { return memcmp(a.Scan0, b.Scan0, (UIntPtr)(uint)(a.Stride * t.Height)) == 0; } finally { uno.UnlockBits(a); dos.UnlockBits(b); }
+    }
+    void Soltar() { if (uno != null) { uno.Dispose(); dos.Dispose(); uno = dos = null; } }
+    public void Dispose() { Soltar(); }
+  }
+
+  public static class Sistema {
+    delegate bool CadaMonitor(IntPtr m, IntPtr dc, IntPtr r, IntPtr x);
+    [StructLayout(LayoutKind.Sequential)] struct Lados { public int l, t, r, b; }
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, CadaMonitor f, IntPtr x);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr OpenInputDesktop(uint f, bool h, uint a);
+    [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr d);
+
+    // Pixeles reales, aunque Windows tenga la pantalla ampliada al 125 o 150 %
+    public static void Nitido() {
+      try { if (SetThreadDpiAwarenessContext((IntPtr)(-4)) == IntPtr.Zero) SetThreadDpiAwarenessContext((IntPtr)(-3)); } catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
+    }
+    // Falso en la pantalla de bloqueo y en los permisos de administrador: Windows no deja verlos
+    public static bool Accesible() { IntPtr d = OpenInputDesktop(0, false, 1); if (d == IntPtr.Zero) return false; CloseDesktop(d); return true; }
+    public static List<Rectangle> Monitores() {
+      List<Rectangle> l = new List<Rectangle>();
+      CadaMonitor f = delegate(IntPtr m, IntPtr dc, IntPtr p, IntPtr x) {
+        Lados r = (Lados)Marshal.PtrToStructure(p, typeof(Lados)); Rectangle q = Rectangle.FromLTRB(r.l, r.t, r.r, r.b);
+        if (q.X == 0 && q.Y == 0) l.Insert(0, q); else l.Add(q); return true; // el principal, primero
+      };
+      EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, f, IntPtr.Zero); GC.KeepAlive(f); return l;
+    }
+    public static Point Cursor() { Point p; return GetCursorPos(out p) ? p : new Point(-100000, -100000); }
+    // x, y: de 0 a 65535 dentro de ese monitor
+    public static void Mover(int mon, int x, int y) {
+      Nitido(); List<Rectangle> l = Monitores(); if (l.Count == 0) return;
+      Rectangle r = l[Math.Max(0, Math.Min(l.Count - 1, mon))];
+      long px = r.X + (long)x * (r.Width - 1) / 65535 - GetSystemMetrics(76), py = r.Y + (long)y * (r.Height - 1) / 65535 - GetSystemMetrics(77);
+      int w = GetSystemMetrics(78), h = GetSystemMetrics(79);
+      Servidor.Mouse((int)((px * 65536 + 32768) / w), (int)((py * 65536 + 32768) / h), 0, 0xC001);
+    }
+
+    // ---------- ventanas en el ordenador ----------
+    class Marco : Form {
+      protected override bool ShowWithoutActivation { get { return true; } }
+      protected override CreateParams CreateParams { get { CreateParams p = base.CreateParams; p.ExStyle |= 0x08000088; return p; } } // sin foco, siempre encima y fuera de Alt+Tab
+    }
+    static readonly object ui = new object(); static Control hilo; static Form aviso;
+    static readonly Color Fondo = Color.FromArgb(20, 23, 28), Verde = Color.FromArgb(55, 221, 157);
+    static void Ventana(MethodInvoker f) {
+      lock (ui) {
+        if (hilo == null) {
+          ManualResetEvent listo = new ManualResetEvent(false);
+          Thread t = new Thread(delegate() { Control k = new Control(); k.CreateControl(); IntPtr h = k.Handle; hilo = k; listo.Set(); Application.Run(); });
+          t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start(); listo.WaitOne();
+        }
+      }
+      hilo.BeginInvoke(f);
+    }
+    static Button Boton(string t, Color f, Color l, int x, int y, int w, int h) {
+      Button b = new Button(); b.Text = t; b.BackColor = f; b.ForeColor = l; b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderSize = 0; b.SetBounds(x, y, w, h); return b;
+    }
+    static Label Letrero(string t, float tam, FontStyle e, int x, int y, int w, int h) {
+      Label l = new Label(); l.Text = t; l.Font = new Font("Segoe UI", tam, e); l.SetBounds(x, y, w, h); return l;
+    }
+    static Button Corta(string t, string id, int x, int y, int w) {
+      Button b = Boton(t, Color.FromArgb(240, 80, 60), Color.White, x, y, w, 28); b.Font = new Font("Segoe UI", 10, FontStyle.Bold); b.Click += delegate { Pantalla.Cortar(id); }; return b;
+    }
+    // Abajo a la derecha: que moviles estan viendo la pantalla, con un boton para cortar cada uno
+    public static void Aviso(List<string[]> l) {
+      Ventana(delegate() {
+        if (aviso == null) {
+          aviso = new Marco(); aviso.Text = "Mando PC: pantalla compartida"; aviso.FormBorderStyle = FormBorderStyle.None; aviso.StartPosition = FormStartPosition.Manual;
+          aviso.BackColor = Fondo; aviso.ForeColor = Color.White; aviso.ShowInTaskbar = false; aviso.TopMost = true;
+        }
+        while (aviso.Controls.Count > 0) aviso.Controls[0].Dispose();
+        if (l.Count == 0) { aviso.Hide(); return; }
+        int y = 6; if (l.Count > 1) { aviso.Controls.Add(Letrero("Est\u00e1n viendo la pantalla:", 10, FontStyle.Bold, 12, 9, 290, 22)); y = 36; }
+        foreach (string[] m in l) {
+          Label t = Letrero(l.Count > 1 ? m[1] : m[1] + " est\u00e1 viendo la pantalla", 10, FontStyle.Regular, 12, y, 220, 28); t.TextAlign = ContentAlignment.MiddleLeft;
+          aviso.Controls.Add(t); aviso.Controls.Add(Corta("Cortar", m[0], 236, y, 76)); y += 34;
+        }
+        if (l.Count > 1) { aviso.Controls.Add(Corta("Cortar todos", null, 12, y, 300)); y += 34; }
+        aviso.ClientSize = new Size(320, y);
+        Rectangle a = Screen.PrimaryScreen.WorkingArea; aviso.Location = new Point(a.Right - aviso.Width - 12, a.Bottom - aviso.Height - 12);
+        aviso.Show();
+      });
+    }
+    public static bool Preguntar(string nombre, string cod, Func<bool> ido) {
+      bool si = false; ManualResetEvent fin = new ManualResetEvent(false);
+      Ventana(delegate() {
+        Form f = new Form(); f.Text = "Mando PC"; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = f.MinimizeBox = false; f.StartPosition = FormStartPosition.CenterScreen;
+        f.TopMost = true; f.BackColor = Fondo; f.ForeColor = Color.White; f.ClientSize = new Size(440, 286);
+        f.Controls.Add(Letrero("\u00bfDejar que este m\u00f3vil vea la pantalla?", 14, FontStyle.Bold, 20, 16, 400, 30));
+        Label n = Letrero(cod, 30, FontStyle.Bold, 20, 52, 400, 58); n.ForeColor = Verde; f.Controls.Add(n);
+        f.Controls.Add(Letrero(nombre + ". Comprueba que en el m\u00f3vil sale este mismo n\u00famero. Solo se pregunta una vez.\n\nResponde con el rat\u00f3n o el teclado del ordenador: el mando est\u00e1 en pausa.", 10, FontStyle.Regular, 22, 114, 400, 106));
+        Button no = Boton("No", Color.FromArgb(59, 67, 79), Color.White, 20, 232, 195, 38), ok = Boton("Permitir", Verde, Color.FromArgb(4, 48, 34), 225, 232, 195, 38);
+        no.Font = ok.Font = new Font("Segoe UI", 11, FontStyle.Bold); ok.Enabled = false; no.TabIndex = 0; ok.TabIndex = 1;
+        no.Click += delegate { f.Close(); }; ok.Click += delegate { si = true; f.Close(); }; f.Controls.Add(no); f.Controls.Add(ok); f.CancelButton = no;
+        int pasos = 0; System.Windows.Forms.Timer t = new System.Windows.Forms.Timer(); t.Interval = 250;
+        t.Tick += delegate { if (++pasos == 4) ok.Enabled = true; if (pasos > 240 || ido()) f.Close(); }; // un segundo para no aceptar sin querer; un minuto como mucho
+        f.FormClosed += delegate { t.Dispose(); fin.Set(); f.Dispose(); }; t.Start(); f.Show(); f.Activate();
+      });
+      fin.WaitOne(); return si;
+    }
+  }
+#endif
+}
+
+#---FIN pantalla.cs---
 #---actualizar.ps1---
 # Busca versiones nuevas en GitHub cada 5 minutos y las instala. Si la nueva no arranca, vuelve a la anterior.
 # Entre una vez y otra vigila el mando cada 30 segundos y lo vuelve a encender si se ha apagado.
-param([switch]$Una, [int]$Espera = 20, [int]$Cada = 30)
+# Al encender el ordenador instala sin preguntar; despues avisa y espera 5 minutos, o menos si se pulsa el boton.
+param([switch]$Una, [int]$Espera = 20, [int]$Cada = 30, [int]$Cuenta = 300)
 $ErrorActionPreference = 'Stop'
 $dir = $PSScriptRoot
 $api = 'https://raw.githubusercontent.com/Crisar96/mando-pc-amigos'
@@ -353,6 +686,49 @@ function Icono {
 function Copiar($de, $a) { Get-ChildItem -LiteralPath $de -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $a $_.Name) -Force } }
 function Vaciar($d) { if (Test-Path $d) { Remove-Item -Recurse -Force $d }; [void](New-Item -ItemType Directory $d) }
 
+# Aviso abajo a la derecha, sin quitar el foco. Vuelve al pulsar el boton o al acabar la cuenta. La X solo lo esconde
+function Avisar($version, $novedades) {
+  if ($env:MANDO_TEST) { [IO.File]::AppendAllText((Join-Path $dir 'avisos.txt'), "$version $novedades`n"); return }
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  if (-not ('MandoPC.Aviso' -as [type])) {
+    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System; using System.Windows.Forms; using System.Runtime.InteropServices;
+namespace MandoPC { public class Aviso : Form {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  protected override bool ShowWithoutActivation { get { return true; } }
+  protected override CreateParams CreateParams { get { CreateParams p = base.CreateParams; p.ExStyle |= 0x08000088; return p; } }
+  public static bool Compartiendo() { IntPtr h = FindWindow(null, "Mando PC: pantalla compartida"); return h != IntPtr.Zero && IsWindowVisible(h); }
+} }
+'@
+  }
+  $claro = [Drawing.Color]::White; $verde = [Drawing.Color]::FromArgb(55, 221, 157); $gris = [Drawing.Color]::FromArgb(169, 176, 186)
+  $f = New-Object MandoPC.Aviso
+  $f.Text = 'Mando PC: version nueva'; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.TopMost = $true
+  $f.BackColor = [Drawing.Color]::FromArgb(20, 23, 28); $f.ForeColor = $claro; $f.ClientSize = New-Object Drawing.Size 360, 168
+  function Letrero($t, $tam, $estilo, $color, $x, $y, $w, $h) {
+    $l = New-Object Windows.Forms.Label; $l.Text = $t; $l.UseMnemonic = $false; $l.ForeColor = $color
+    $l.Font = New-Object Drawing.Font 'Segoe UI', $tam, ([Drawing.FontStyle]$estilo); $l.SetBounds($x, $y, $w, $h); $f.Controls.Add($l); return $l
+  }
+  function Boton($t, $fondo, $color, $x, $y, $w, $h) {
+    $b = New-Object Windows.Forms.Button; $b.Text = $t; $b.BackColor = $fondo; $b.ForeColor = $color; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0
+    $b.Font = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]'Bold'); $b.SetBounds($x, $y, $w, $h); $f.Controls.Add($b); return $b
+  }
+  [void](Letrero ('Hay una versi' + [char]0xF3 + 'n nueva de Mando PC') 11 'Bold' $claro 14 12 300 26)
+  [void](Letrero $novedades 10 'Regular' $claro 15 42 332 64)
+  $c = Letrero '' 9 'Regular' $gris 15 118 160 40; $c.TextAlign = 'MiddleLeft'
+  $ya = Boton 'Actualizar ahora' $verde ([Drawing.Color]::FromArgb(4, 48, 34)) 186 118 160 38
+  $x = Boton 'X' $f.BackColor $gris 322 6 32 28
+  $fin = (Get-Date).AddSeconds($Cuenta)
+  $pinta = { $q = [int][Math]::Max(0, [Math]::Ceiling(($fin - (Get-Date)).TotalSeconds)); $c.Text = 'Se actualiza sola en {0}:{1:00}' -f [Math]::Floor($q / 60), ($q % 60); if ($q -le 0) { $f.Close() } }
+  $r = New-Object Windows.Forms.Timer; $r.Interval = 500; $r.Add_Tick($pinta)
+  $ya.Add_Click({ $f.Close() }); $x.Add_Click({ $f.Opacity = 0; $f.Left = -5000 })
+  $a = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; $sube = 12; if ([MandoPC.Aviso]::Compartiendo()) { $sube = 170 }
+  $f.Location = New-Object Drawing.Point ($a.Right - $f.Width - 12), ($a.Bottom - $f.Height - $sube)
+  & $pinta; $r.Start()
+  try { [Windows.Forms.Application]::Run($f) } finally { $r.Dispose(); $f.Dispose() }
+}
+
 # Devuelve $true si ha instalado una version nueva
 function Revisar {
   if ($publico) { $pre = 'main/app/'; $suf = ''; $raw = '*/*' }
@@ -376,6 +752,7 @@ function Revisar {
     [IO.File]::WriteAllBytes((Join-Path $n $p.Name), $b)
   }
   [IO.File]::WriteAllBytes((Join-Path $n 'manifest.json'), $mb)
+  if ($script:avisa) { try { Avisar $nueva ([string]$m.novedades) } catch { } }
   Vaciar $v
   Get-ChildItem -LiteralPath $n -File | ForEach-Object { $o = Join-Path $dir $_.Name; if (Test-Path $o) { Copy-Item -LiteralPath $o -Destination $v } }
   Copiar $n $dir
@@ -388,6 +765,7 @@ function Revisar {
 }
 
 if (-not $Una) { try { Icono } catch { }; Start-Sleep -Seconds $Espera }
+$avisa = $false
 while ($true) {
   try {
     if (Revisar) { if (-not $Una) { Lanzar 'actualizar.ps1' }; exit }
@@ -399,6 +777,7 @@ while ($true) {
     if ($Una) { "error $c $($_.Exception.Message)" }
   }
   if ($Una) { exit }
+  $avisa = $true
   Vigilar
 }
 
@@ -430,7 +809,7 @@ header{display:flex;gap:12px;height:48px;flex:none}
 .tabs{flex:1;display:flex;background:#1d2127;border-radius:16px;padding:4px}
 .tabs button{flex:1;background:none;border-radius:12px;color:#a9b0ba}
 .tabs button[aria-selected=true]{background:#3b434f;color:#f2f0ea}
-#pw{width:48px;border-radius:16px;color:#ff9d7a}#pw svg{width:24px;height:24px}
+#pw,#vp{width:48px;flex:none;border-radius:16px}#pw{color:#ff9d7a}#pw svg,#vp svg{width:24px;height:24px}
 #s{position:absolute;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 68px);z-index:2;background:#ff9d7a;color:#14171c;border-radius:12px;padding:8px 16px;font-size:15px;white-space:nowrap;pointer-events:none}
 #s:empty{display:none}
 #simple{flex:1;min-height:0;display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:1fr 2fr 1fr 1fr;gap:12px}
@@ -441,6 +820,20 @@ header{display:flex;gap:12px;height:48px;flex:none}
 #pad{flex:1;touch-action:none;display:grid;place-items:center;color:#7f8894;font-weight:500;font-size:15px}
 #scr{width:48px;touch-action:none;display:grid;place-items:center;padding:20px 0}
 #scr i{width:5px;height:100%;border-radius:3px;background:#4a5462}#scr.on i{background:#f2b84b}
+/* apartado Pantalla: usa la misma tira de teclas y el mismo teclado que Raton */
+#pan{flex:1;min-height:0;display:flex;background:#1d2127;border-radius:18px;overflow:hidden;position:relative}
+#vis{flex:1;min-width:0;position:relative;overflow:hidden;touch-action:none}
+#cv{position:absolute;left:0;top:0;transform-origin:0 0}
+#cur{position:absolute;left:0;top:0;width:22px;height:22px;margin:-2px 0 0 -4px;fill:#fff;stroke:#000;stroke-width:1.5;pointer-events:none}
+#aro{position:absolute;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;border:3px solid #37dd9d;pointer-events:none}
+#vm{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:18px;text-align:center;overflow:auto}
+#vm p{margin:0;max-width:340px;line-height:1.4;font-weight:500}#vm b{font-size:44px;letter-spacing:.12em;line-height:1}#vm button{height:50px;flex:none;padding:0 24px}
+#scp{width:44px;touch-action:none;display:grid;place-items:center;padding:20px 0}#scp i{width:5px;height:100%;border-radius:3px;background:#4a5462}#scp.on i{background:#f2b84b}
+.ver .pad,.ver .mb,.ver .win,#raton:not(.ver) #pan,#sal,#mon{display:none}.ver #keys .kw{display:flex}.ver #mon.hay{display:flex}
+#sal,#mon{width:48px;flex:none;border-radius:13px}#sal svg,#mon svg{width:24px;height:24px}
+@media(orientation:landscape) and (max-height:480px){.vv header{display:none}.vv #app{max-width:none;padding:8px calc(env(safe-area-inset-right) + 8px) 8px calc(env(safe-area-inset-left) + 8px)}
+.vv #s{top:16px}.ver{flex-direction:row!important}.ver .bar{flex-direction:column;width:58px;height:auto}.ver #sal{display:flex}.ver .bar>button{width:100%!important;height:44px}
+.ver #keys{flex-direction:column;min-height:0;overflow:hidden auto;margin:0!important;padding:0!important}.ver #keys button{width:100%!important;height:42px;padding:0 4px;font-size:12px;white-space:normal;touch-action:pan-y}.ver #cross{right:68px;bottom:0}}
 .mb{display:flex;gap:10px;height:60px;flex:none}.mb button{flex:1;touch-action:none;font-size:15px}
 .bar{display:flex;gap:10px;height:46px;flex:none}
 #keys{flex:1;min-width:0;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
@@ -475,9 +868,9 @@ html[data-t]{background:var(--base)}[data-t] body{background:none;color:var(--fg
 [data-t] .tabs{background:var(--pan);box-shadow:var(--ps)}
 [data-t] .tabs button{background:none;box-shadow:none;color:var(--mut)}
 [data-t] .tabs button[aria-selected=true]{background:var(--sel);color:var(--self);box-shadow:var(--ss)}
-[data-t] #pw{color:var(--pw)}
-[data-t] .pad{background:var(--pan);box-shadow:var(--ps)}
-[data-t] #pad{color:var(--mut)}[data-t] #scr i{background:var(--line)}[data-t] #scr.on i{background:var(--ac)}
+[data-t] #pw{color:var(--pw)}[data-t] #vp[aria-pressed=true]{background:var(--ac);color:var(--acf)}
+[data-t] .pad,[data-t] #pan{background:var(--pan);box-shadow:var(--ps)}
+[data-t] #pad{color:var(--mut)}[data-t] #scr i,[data-t] #scp i{background:var(--line)}[data-t] #scr.on i,[data-t] #scp.on i{background:var(--ac)}
 [data-t] #keys{margin:-14px 0;padding:14px 0}[data-t] #keys button.fx{width:calc((100% - 46px)/5)}
 [data-t] #keys button.arm,[data-t] #kb.on,[data-t] .sp .on{background:var(--ac);color:var(--acf)}
 [data-t] #sh,[data-t] #cross{background:var(--sheet);color:var(--fg)}[data-t] #sh p{color:var(--mut)}
@@ -510,7 +903,7 @@ html[data-t]{background:var(--base)}[data-t] body{background:none;color:var(--fg
 .corto #bg::before{content:"";position:absolute;left:0;right:0;bottom:0;height:110px;background:linear-gradient(transparent,var(--base))}
 
 </style><script>try{document.documentElement.dataset.t=localStorage.getItem('tema')}catch(e){}if(!/^(aurora|perla|rosa)$/.test(document.documentElement.dataset.t))document.documentElement.dataset.t='aurora'</script></head><body><div id="bg"></div><div id="sat" style="position:fixed;top:0;width:0;height:env(safe-area-inset-top);visibility:hidden"></div><div id="app">
-<header><div class="tabs" role="tablist"><button role="tab" data-v="simple">Vídeo</button><button role="tab" data-v="raton">Ratón</button></div>
+<header><button id="vp" aria-label="Ver la pantalla del ordenador"><svg viewBox="0 0 24 24"><path d="M3 4h18v12H3zM8 20h8M12 16v4"/></svg></button><div class="tabs" role="tablist"><button role="tab" data-v="simple">Vídeo</button><button role="tab" data-v="raton">Ratón</button></div>
 <button id="pw" aria-label="Apagar y otras opciones"><svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button></header>
 <div id="s" role="status"></div>
 <div id="simple">
@@ -522,8 +915,9 @@ html[data-t]{background:var(--base)}[data-t] body{background:none;color:var(--fg
 <button class="t" data-k="173"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/></svg>Silencio</button>
 <button class="t" data-k="175" data-r><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>Subir</button></div>
 <div id="raton" hidden><div class="pad"><div id="pad"><span id="hint">Desliza para mover, toca para hacer clic</span></div><div id="scr" aria-label="Scroll"><i></i></div></div>
+<div id="pan"><div id="vis"><canvas id="cv" hidden></canvas><svg id="cur" viewBox="0 0 24 24" hidden><path d="M4 2l15 12-7 .8L8.5 21z"/></svg><div id="aro" hidden></div><div id="vm"></div></div><div id="scp" aria-label="Scroll"><i></i></div></div>
 <div class="mb"><button data-b="0" aria-label="Clic izquierdo"></button><button data-b="1" aria-label="Clic derecho"></button></div>
-<div class="bar"><div id="keys"></div><button id="kb" aria-label="Teclado"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button></div>
+<div class="bar"><button id="sal" aria-label="Salir de la pantalla"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><div id="keys"></div><button id="mon" aria-label="Cambiar de monitor"><svg viewBox="0 0 24 24"><path d="M2 6h13v9H2zM18 9h4v9H9M6 19h5"/></svg></button><button id="kb" aria-label="Teclado"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button></div>
 <div class="win" id="win"></div><div id="cross" role="group" aria-label="Flechas" hidden></div>
 <form id="f"><input id="in" type="text" aria-label="Escribir en el ordenador" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="enter"></form></div></div>
 <div id="ov" hidden><div id="sh" role="dialog" aria-modal="true"></div></div>
@@ -538,7 +932,7 @@ function open_(){clearTimeout(retry);if(ws){ws.onclose=ws.onmessage=ws.onopen=nu
  var w=ws=new WebSocket('ws://'+location.host+location.pathname.replace(/[^\/]*$/,'')+'ws');
  var to=setTimeout(function(){if(w.readyState!=1&&w==ws)fail()},4000);
  w.onopen=function(){clearTimeout(to);alive=Date.now();say('');w.send('h')};
- w.onmessage=function(e){alive=Date.now();if(e.data[0]=='h'&&e.data!='hib'){if(ver&&ver!=e.data)location.reload();ver=e.data}if(e.data=='nohib')say('La hibernación está desactivada en este ordenador',4000);if(e.data=='ok')say('Hecho',2000)};
+ w.onmessage=function(e){alive=Date.now();if(e.data[0]=='h'&&e.data!='hib'){if(ver&&ver!=e.data)location.reload();ver=e.data}if(e.data=='nohib')say('La hibernación está desactivada en este ordenador',4000);if(e.data=='w')say('Acéptalo con el ratón o el teclado del ordenador',3000);if(e.data=='ok')say('Hecho',2000)};
  w.onclose=function(){clearTimeout(to);fail()}}
 function fail(){say('No encuentro el ordenador');clearTimeout(retry);retry=setTimeout(open_,1500)}
 function tx(m){if(ws&&ws.readyState==1){ws.send(m);return true}return false}
@@ -547,8 +941,9 @@ setInterval(ping,5000);
 document.addEventListener('visibilitychange',function(){if(document.hidden)return;if(!ws||ws.readyState!=1)open_();else ping()});
 open_();
 // ---- pestañas ----
-function view(v){put('v',v);$('simple').hidden=v!='simple';$('raton').hidden=v!='raton';all('.tabs button').forEach(function(b){b.setAttribute('aria-selected',b.dataset.v==v)})}
+function view(v){put('v',v);$('simple').hidden=v!='simple';$('raton').hidden=v=='simple';$('raton').classList.toggle('ver',v=='pantalla');document.body.classList.toggle('vv',v=='pantalla');$('vp').setAttribute('aria-pressed',v=='pantalla');if(window.vis)pantalla();all('.tabs button').forEach(function(b){b.setAttribute('aria-selected',b.dataset.v==v)})}
 all('.tabs button').forEach(function(b){b.onclick=function(){view(b.dataset.v)}});view(get('v','simple'));
+$('vp').onclick=function(){view('pantalla')};$('sal').onclick=function(){view('raton')};
 // ---- simple (mantener pulsado repite volumen y avance) ----
 function press(b,f,rp){var t,rep=false,stop=function(){clearTimeout(t)};
  b.addEventListener('pointerdown',function(){rep=false;if(rp)t=setTimeout(function g(){rep=true;f();t=setTimeout(g,140)},450)});
@@ -618,11 +1013,94 @@ all('.mb button').forEach(function(b){var n=b.dataset.b,m=0,id=null;
  var up=function(e){if(e.pointerId!==id)return;id=null;b.classList.remove('on');if(m){if(e.type=='pointerup')click(n)}else{tx('u'+n);clean()}};
  b.addEventListener('pointerup',up);b.addEventListener('pointercancel',up);b.addEventListener('contextmenu',function(e){e.preventDefault()})});
 // ---- franja de scroll: dedo arriba, sube ----
-var scr=$('scr'),S=null;
+[$('scr'),$('scp')].forEach(function(scr){var S=null;
 scr.addEventListener('pointerdown',function(e){e.preventDefault();if(S)return;S={id:e.pointerId,y:e.clientY,a:0};try{scr.setPointerCapture(S.id)}catch(_){}scr.classList.add('on')});
 scr.addEventListener('pointermove',function(e){if(!S||e.pointerId!=S.id)return;S.a+=(S.y-e.clientY)*5;S.y=e.clientY;var n=Math.trunc(S.a/40)*40;if(n){tx('s'+n);S.a-=n}});
-['pointerup','pointercancel'].forEach(function(t){scr.addEventListener(t,function(e){if(S&&e.pointerId==S.id){S=null;scr.classList.remove('on')}})});
-[pad,scr].concat([].slice.call(all('.mb button'))).forEach(function(x){x.addEventListener('touchstart',function(e){e.preventDefault()},{passive:false})});
+['pointerup','pointercancel'].forEach(function(t){scr.addEventListener(t,function(e){if(S&&e.pointerId==S.id){S=null;scr.classList.remove('on')}})})});
+[pad,$('scr'),$('scp'),$('vis')].concat([].slice.call(all('.mb button'))).forEach(function(x){x.addEventListener('touchstart',function(e){if(!e.target.closest('#vm'))e.preventDefault()},{passive:false})});
+// ---- pantalla: permiso y clave ----
+// Sin https el navegador no da cifrado, asi que va aqui: SHA-256, Diffie-Hellman (RFC 3526, grupo 14) y ChaCha20 (RFC 8439)
+function sha(s){var K=[],H=[],n=2,i,j,w=[],b=[],x;function fr(v){return(v-Math.floor(v))*4294967296|0}
+ for(;K.length<64;n++){for(j=2,x=true;j*j<=n;j++)if(n%j==0){x=false;break}if(x){if(H.length<8)H.push(fr(Math.sqrt(n)));K.push(fr(Math.cbrt(n)))}}
+ for(i=0;i<s.length;i++)b.push(s.charCodeAt(i));b.push(128);while(b.length%64!=56)b.push(0);b.push(0,0,0,0);for(i=24;i>=0;i-=8)b.push(s.length*8>>>i&255);
+ function R(v,c){return v>>>c|v<<32-c}
+ for(i=0;i<b.length;i+=64){for(j=0;j<16;j++)w[j]=b[i+j*4]<<24|b[i+j*4+1]<<16|b[i+j*4+2]<<8|b[i+j*4+3];
+  for(;j<64;j++)w[j]=w[j-16]+w[j-7]+(R(w[j-15],7)^R(w[j-15],18)^w[j-15]>>>3)+(R(w[j-2],17)^R(w[j-2],19)^w[j-2]>>>10)|0;
+  var h=H.slice();for(j=0;j<64;j++){var t=h[7]+(R(h[4],6)^R(h[4],11)^R(h[4],25))+(h[4]&h[5]^~h[4]&h[6])+K[j]+w[j]|0,u=(R(h[0],2)^R(h[0],13)^R(h[0],22))+(h[0]&h[1]^h[0]&h[2]^h[1]&h[2])|0;h=[t+u|0,h[0],h[1],h[2],h[3]+t|0,h[4],h[5],h[6]]}
+  for(j=0;j<8;j++)H[j]=H[j]+h[j]|0}
+ return H.map(function(v){return('0000000'+(v>>>0).toString(16)).slice(-8)}).join('')}
+var DP='FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3BE39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA051015728E5A8AACAA68FFFFFFFFFFFFFFFF';
+function elev(b,e){var m=BigInt('0x'+DP),r=BigInt(1),u=BigInt(1),z=BigInt(0);while(e>z){if(e&u)r=r*b%m;b=b*b%m;e>>=u}return r}
+function azar(n){return Array.from(crypto.getRandomValues(new Uint8Array(n))).map(function(x){return('0'+x.toString(16)).slice(-2)}).join('')}
+function descifra(kh,buf){var d=new Uint8Array(buf),v=new DataView(buf),e=new Uint32Array(16),x=new Uint32Array(16),f=new Uint8Array(x.buffer),n=d.length,i,o,a,b,c,g,r;
+ e.set([0x61707865,0x3320646e,0x79622d32,0x6b206574]);for(i=0;i<8;i++){r=parseInt(kh.substr(i*8,8),16);e[4+i]=r>>>24|r>>>8&65280|(r&65280)<<8|r<<24}e[13]=v.getUint32(0,true);
+ var Q=[[0,4,8,12],[1,5,9,13],[2,6,10,14],[3,7,11,15],[0,5,10,15],[1,6,11,12],[2,7,8,13],[3,4,9,14]];
+ for(o=4;o<n;o+=64){x.set(e);for(i=0;i<80;i++){var q=Q[i&7];a=q[0];b=q[1];c=q[2];g=q[3];
+   x[a]+=x[b];r=x[g]^x[a];x[g]=r<<16|r>>>16;x[c]+=x[g];r=x[b]^x[c];x[b]=r<<12|r>>>20;x[a]+=x[b];r=x[g]^x[a];x[g]=r<<8|r>>>24;x[c]+=x[g];r=x[b]^x[c];x[b]=r<<7|r>>>25}
+  for(i=0;i<16;i++)x[i]+=e[i];e[12]++;for(i=0,r=Math.min(64,n-o);i<r;i++)d[o+i]^=f[i]}
+ return d.subarray(4)}
+// ---- pantalla: conexion ----
+var vis=$('vis'),cv=$('cv'),vw=null,vt,kses='',mon=0,nmon=1,IW=0,IH=0,z=1,ox=0,oy=0,CX=-1,CY=-1,yo=get('mid','');
+if(!yo){yo=azar(16);put('mid',yo)}
+function vmsg(t,b,f,cod){var m=$('vm');m.textContent='';m.hidden=!t;if(!t)return;var p=document.createElement('p');p.textContent=t;m.appendChild(p);if(cod){p=document.createElement('b');p.textContent=cod;m.appendChild(p)}if(b)m.appendChild(btn(b,'',f));$('cv').hidden=$('cur').hidden=true;IW=0}
+function vcierra(){clearTimeout(vt);if(vw){vw.onclose=vw.onmessage=vw.onopen=null;try{vw.close()}catch(e){}vw=null}}
+var pend=null; // mientras el ordenador pregunta, la conexion sigue abierta aunque se cambie de apartado
+function pantalla(){if(pend&&pend==vw&&vw.readyState==1)return;pend=null;vcierra();if(get('v','')!='pantalla'||document.hidden)return;
+ if(!IW)vmsg('Conectando…');
+ var w=vw=new WebSocket('ws://'+location.host+location.pathname.replace(/[^\/]*$/,'')+'ver'),k=get('mk',''),sec,fin=false;w.binaryType='arraybuffer';
+ function otra(){vt=setTimeout(pantalla,1500)}
+ function pide(){pend=w;sec=BigInt('0x'+azar(32));w.send('d'+yo+','+(/iPad/.test(navigator.userAgent)?'iPad':/iPhone/.test(navigator.userAgent)?'iPhone':/Android/.test(navigator.userAgent)?'Android':'Movil')+','+elev(BigInt(2),sec).toString(16));vmsg('Preguntando al ordenador…')}
+ function sin(t){vmsg(t,'Pedir permiso',function(){if(w.readyState==1)pide();else{IW=0;pantalla()}})}
+ w.onopen=function(){w.send('a'+yo)};
+ w.onclose=function(){if(w!=vw||fin)return;pend=null;if(!IW)vmsg('Conectando…');otra()};
+ w.onmessage=function(e){var d=e.data;if(typeof d!='string'){foto(w,descifra(kses,d));return}
+  var c=d[0],a=d.slice(1);if(c=='y'||c=='x')pend=null;
+  if(c=='n')sin('Para ver la pantalla, este móvil necesita permiso. Se da una sola vez, desde el ordenador.');
+  if(c=='r'){kses=sha(k+a+'clave');w.send('p'+sha(k+a+'prueba'))}
+  if(c=='b'){k=sha(elev(BigInt('0x'+a),sec).toString(16));vmsg('Mira el ordenador. Si sale este mismo número, pulsa «Permitir» con su ratón.','','',('000'+parseInt(sha(k+'codigo').slice(0,4),16)%10000).slice(-4))}
+  if(c=='y'){put('mk',k);if(get('v','')=='pantalla')w.send('a'+yo);else{view('pantalla')}}
+  if(c=='x'){sin('No se ha dado permiso desde el ordenador.');if(get('v','')!='pantalla'){say('No se ha dado permiso desde el ordenador',3000);pantalla()}}
+  if(c=='z'){vmsg('Esperando al ordenador…');vt=setTimeout(function(){if(w==vw&&w.readyState==1)pide()},1500)}
+  if(c=='q'){fin=true;vmsg('Se ha cortado desde el ordenador.','Volver a pedir permiso',pantalla)}
+  if(c=='o')sig(w);
+  if(c=='l'){vmsg('Windows no deja ver esta parte: la pantalla está bloqueada o hay un aviso de permiso. Sigue desde el ordenador.');sig(w)}}}
+// Pide mas detalle solo cuando hace falta
+function sig(w){if(w.readyState==1)w.send('n'+mon+','+Math.min(2560,Math.max(1280,z>1.3?2560:Math.round(vis.clientWidth*(window.devicePixelRatio||1)))))}
+function foto(w,d){nmon=d[0];CX=d[1]?(d[2]<<8|d[3])/65535:-1;CY=(d[4]<<8|d[5])/65535;var W=d[6]<<8|d[7],H=d[8]<<8|d[9];$('mon').classList.toggle('hay',nmon>1);if(mon>=nmon)mon=0;
+ if(d.length<=10){pinta();sig(w);return}
+ var u=URL.createObjectURL(new Blob([d.subarray(10)],{type:'image/jpeg'})),i=new Image();
+ i.onload=function(){URL.revokeObjectURL(u);if(w!=vw)return;if(cv.width!=i.width||cv.height!=i.height){cv.width=i.width;cv.height=i.height}cv.getContext('2d').drawImage(i,0,0);
+  if(IW!=W||IH!=H){IW=W;IH=H;z=1;ox=oy=0}cv.hidden=false;$('vm').hidden=true;pinta();sig(w)};
+ i.onerror=function(){URL.revokeObjectURL(u);if(w==vw){vcierra();vt=setTimeout(pantalla,1500)}};i.src=u}
+// ---- pantalla: zoom. z=1 es la pantalla entera; ox,oy, la esquina de la imagen ----
+function escala(){return Math.min(vis.clientWidth/IW,vis.clientHeight/IH)*z}
+function pinta(){if(!IW)return;var e=escala(),w=IW*e,h=IH*e,W=vis.clientWidth,H=vis.clientHeight;
+ ox=w<=W?(W-w)/2:Math.min(0,Math.max(W-w,ox));oy=h<=H?(H-h)/2:Math.min(0,Math.max(H-h,oy));
+ cv.style.transform='translate('+ox+'px,'+oy+'px) scale('+w/cv.width+')';
+ $('cur').hidden=CX<0;$('cur').style.transform='translate('+(ox+CX*w)+'px,'+(oy+CY*h)+'px)'}
+if(window.ResizeObserver)new ResizeObserver(pinta).observe(vis);
+// ---- pantalla: gestos ----
+var D={},nd=0,G=null,ult=0,ux=0,uy=0;
+function sitio(x,y){var e=escala(),r=vis.getBoundingClientRect(),a=(x-r.left-ox)/(IW*e),b=(y-r.top-oy)/(IH*e);if(!IW||a<0||b<0||a>1||b>1)return false;tx('a'+mon+','+Math.round(a*65535)+','+Math.round(b*65535));CX=a;CY=b;pinta();return true}
+function dos(){var k=Object.keys(D),a=D[k[0]],b=D[k[1]],r=vis.getBoundingClientRect();return{x:(a.x+b.x)/2-r.left,y:(a.y+b.y)/2-r.top,d:Math.max(20,Math.hypot(a.x-b.x,a.y-b.y))}}
+vis.addEventListener('pointerdown',function(e){if(e.target.closest('#vm'))return;e.preventDefault();if(nd>1)return;try{vis.setPointerCapture(e.pointerId)}catch(_){}
+ D[e.pointerId]={x:e.clientX,y:e.clientY};nd++;
+ if(nd==2){clearTimeout(G.lp);G.multi=dos();return}
+ G={x:e.clientX,y:e.clientY,a:0,mv:false};G.lp=setTimeout(function(){G.largo=true;if(sitio(G.x,G.y)){click(1);if(navigator.vibrate)navigator.vibrate(15);var r=vis.getBoundingClientRect(),o=$('aro');o.style.left=G.x-r.left+'px';o.style.top=G.y-r.top+'px';o.hidden=false}},500)});
+vis.addEventListener('pointermove',function(e){var q=D[e.pointerId];if(!q||!G)return;var dx=e.clientX-q.x,dy=e.clientY-q.y;
+ if(G.multi){q.x=e.clientX;q.y=e.clientY;if(nd<2||!IW)return;var n=dos(),m=G.multi,v=Math.min(8,Math.max(1,z*n.d/m.d)),f=v/z;ox=n.x-(m.x-ox)*f;oy=n.y-(m.y-oy)*f;z=v;G.multi=n;pinta();return}
+ if(G.largo)return;
+ if(!G.mv){if(Math.hypot(e.clientX-G.x,e.clientY-G.y)<9)return;G.mv=true;clearTimeout(G.lp);if(z<=1)G.fuera=!sitio(G.x,G.y)}
+ q.x=e.clientX;q.y=e.clientY;
+ if(z>1){ox+=dx;oy+=dy;pinta()}else if(!G.fuera){G.a+=dy*4;var s=Math.trunc(G.a/40)*40;if(s){tx('s'+s);G.a-=s}}});
+function suelta(e){if(!D[e.pointerId])return;delete D[e.pointerId];nd--;var g=G;clearTimeout(g.lp);$('aro').hidden=true;
+ if(nd||g.multi||g.mv||g.largo||e.type!='pointerup')return;
+ // Segundo toque seguido: en el mismo punto exacto, para que Windows lo cuente como doble clic
+ var x=g.x,y=g.y;if(e.timeStamp-ult<450&&Math.hypot(x-ux,y-uy)<30){x=ux;y=uy;ult=0}else{ult=e.timeStamp;ux=x;uy=y}
+ if(sitio(x,y))click(0)}
+vis.addEventListener('pointerup',suelta);vis.addEventListener('pointercancel',suelta);vis.addEventListener('contextmenu',function(e){e.preventDefault()});
+$('mon').onclick=function(){mon=(mon+1)%nmon};
+document.addEventListener('visibilitychange',pantalla);
 // ---- apagar ----
 var sh=$('sh');function btn(t,c,f){var b=document.createElement('button');b.textContent=t;b.className=c;b.onclick=f;return b}
 function close_(){$('ov').hidden=true}
@@ -635,6 +1113,7 @@ function menu(){sh.innerHTML='<h2>Ordenador</h2>';[['Apagar','apagar'],['Reinici
 function ask(o){var n={apagar:'Para encenderlo tendrás que pulsar su botón.',reiniciar:'El mando volverá cuando inicies sesión.',suspender:'Para despertarlo tendrás que ir al ordenador.',hibernar:'Para encenderlo tendrás que pulsar su botón.',bloquear:'Para desbloquearlo tendrás que ir al ordenador.'};
  sh.innerHTML='<h2>¿'+o[0]+' el ordenador?</h2><p>'+n[o[1]]+'</p>';sh.appendChild(btn('Cancelar','',close_));sh.appendChild(btn(o[0],'red',function(){close_();if(!tx('p'+o[1]))say('No encuentro el ordenador')}))}
 $('pw').onclick=menu;$('ov').onclick=function(e){if(e.target==this)close_()};
+pantalla();
 </script></body></html>
 
 #---FIN mando.html---
@@ -2968,13 +3447,15 @@ iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAA0zklEQVR4nO29eZxdR3nn/Xuqzjl37127
 #---FIN raton.png---
 #---manifest.json---
 {
- "version": 10,
+ "version": 13,
+ "novedades": "El permiso para ver la pantalla ya no se cierra al cambiar de apartado en el m\u00f3vil.",
  "files": {
-  "servidor.ps1": "169356a04387de6dff6b592f221fb62ffa4e013154253b596743218305bcfa93",
-  "servidor.cs": "4c37308ce676109299f8a7085b165fa3b2178f32634729d6bf612bd48fa30dbf",
-  "actualizar.ps1": "2b6eb5323a413891ff8e1c9064766adb943b681df144bb1f5359dd259537d317",
+  "servidor.ps1": "7803a0dd84338cc0dd2a5c105b59c3b84333ee8c9821ecd5fe2ef425d84f21cd",
+  "servidor.cs": "fbcdbad811ae25ae938c70c939750dce96be644d9c0c96ed7f66897e41d80b32",
+  "pantalla.cs": "a9dda1a157da6b4caf012e57f86bf3bb6695b3953e1297665bc3cec33467be93",
+  "actualizar.ps1": "e6e4eb435b182eb5612139f5dc0cc8a0b3edde8fc4702ef0ad8ef2c79a089cfc",
   "desinstalar.ps1": "20de4f8c8d415011ed06147ce12bdd0a4ffc570f8ab2eed1adb29ec12f2c558c",
-  "mando.html": "55ba1f72e0a61980d0c0b190be91780bfcc9b513393aaa721bcbb90cae754dae",
+  "mando.html": "c5bce40a06798f2e83ba2840c0cf03b0cc7df69bd36da806401f7243697c7b9c",
   "conectar.html": "c2b1aec9e7f786eff8a08d4b4a3d1c2aa3b71a5f9a6b02957c851a1ebbe36b99",
   "esperar.html": "47d45585db25088d7fed30214ce192c8f231c92b82be85668c7b5b16a025b7ee",
   "icono.png": "a0d2eef9a0337b7a677071988a0a03ce5d7a840b487bf1b731af778083c5143b",

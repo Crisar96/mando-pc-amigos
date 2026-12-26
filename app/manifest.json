@@ -1,11 +1,13 @@
 {
- "version": 10,
+ "version": 13,
+ "novedades": "El permiso para ver la pantalla ya no se cierra al cambiar de apartado en el m\u00f3vil.",
  "files": {
-  "servidor.ps1": "169356a04387de6dff6b592f221fb62ffa4e013154253b596743218305bcfa93",
-  "servidor.cs": "4c37308ce676109299f8a7085b165fa3b2178f32634729d6bf612bd48fa30dbf",
-  "actualizar.ps1": "2b6eb5323a413891ff8e1c9064766adb943b681df144bb1f5359dd259537d317",
+  "servidor.ps1": "7803a0dd84338cc0dd2a5c105b59c3b84333ee8c9821ecd5fe2ef425d84f21cd",
+  "servidor.cs": "fbcdbad811ae25ae938c70c939750dce96be644d9c0c96ed7f66897e41d80b32",
+  "pantalla.cs": "a9dda1a157da6b4caf012e57f86bf3bb6695b3953e1297665bc3cec33467be93",
+  "actualizar.ps1": "e6e4eb435b182eb5612139f5dc0cc8a0b3edde8fc4702ef0ad8ef2c79a089cfc",
   "desinstalar.ps1": "20de4f8c8d415011ed06147ce12bdd0a4ffc570f8ab2eed1adb29ec12f2c558c",
-  "mando.html": "55ba1f72e0a61980d0c0b190be91780bfcc9b513393aaa721bcbb90cae754dae",
+  "mando.html": "c5bce40a06798f2e83ba2840c0cf03b0cc7df69bd36da806401f7243697c7b9c",
   "conectar.html": "c2b1aec9e7f786eff8a08d4b4a3d1c2aa3b71a5f9a6b02957c851a1ebbe36b99",
   "esperar.html": "47d45585db25088d7fed30214ce192c8f231c92b82be85668c7b5b16a025b7ee",
   "icono.png": "a0d2eef9a0337b7a677071988a0a03ce5d7a840b487bf1b731af778083c5143b",
