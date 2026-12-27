@@ -187,11 +187,13 @@ namespace MandoPC {
       }
     }
     static void Session(Stream st) {
-      bool[] held = new bool[2];
+      bool[] held = new bool[2]; int visto = Environment.TickCount - 500;
       try {
         while (true) {
           string m = Leer(st), r = null; if (m == null) return;
           try { r = Command(m, held); } catch (FormatException) { } catch (OverflowException) { } catch (IndexOutOfRangeException) { }
+          // Windows no deja usar el mando en ventanas de administrador, y SendInput no lo dice. Se mira despues de cumplir la orden, para no retrasarla
+          if (r == null && Environment.TickCount - visto >= 500) { visto = Environment.TickCount; if (Sistema.VentanaAdmin()) r = "adm"; }
           if (r != null) Texto(st, r);
         }
       } finally { for (int i = 0; i < 2; i++) if (held[i]) Button(i, false); }
@@ -459,6 +461,7 @@ namespace MandoPC {
   }
   public static class Sistema {
     public static void Aviso(List<string[]> l) { string s = "aviso"; foreach (string[] x in l) s += " " + x[1]; Servidor.Log(s); }
+    public static bool VentanaAdmin() { return File.Exists(Path.Combine(Pantalla.Dir, "admin.txt")); }
     public static void Mover(int mon, int x, int y) { Servidor.Log("mover " + mon + " " + x + " " + y); }
     public static bool Preguntar(string nombre, string cod, Func<bool> ido) {
       Servidor.Log("pregunta " + nombre + " " + cod); string f = Path.Combine(Pantalla.Dir, "permiso.txt");
@@ -539,6 +542,34 @@ namespace MandoPC {
       long px = r.X + (long)x * (r.Width - 1) / 65535 - GetSystemMetrics(76), py = r.Y + (long)y * (r.Height - 1) / 65535 - GetSystemMetrics(77);
       int w = GetSystemMetrics(78), h = GetSystemMetrics(79);
       Servidor.Mouse((int)((px * 65536 + 32768) / w), (int)((py * 65536 + 32768) / h), 0, 0xC001);
+    }
+
+    // ---------- ventana de administrador ----------
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr v, out uint pid);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint acceso, bool h, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint acceso, out IntPtr t);
+    [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr t, int clase, IntPtr d, int n, out int usado);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint i);
+    static int miNivel = -1;
+    // Nivel de integridad del programa: 8192 normal, 12288 administrador. -1 si no se sabe
+    static int Nivel(IntPtr proceso) {
+      IntPtr t;
+      if (!OpenProcessToken(proceso, 8, out t)) return Marshal.GetLastWin32Error() == 5 ? int.MaxValue : -1; // acceso denegado: es de administrador
+      IntPtr d = Marshal.AllocHGlobal(256);
+      try {
+        int n; if (!GetTokenInformation(t, 25, d, 256, out n)) return -1;
+        IntPtr sid = Marshal.ReadIntPtr(d); return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)Marshal.ReadByte(GetSidSubAuthorityCount(sid)) - 1));
+      } finally { Marshal.FreeHGlobal(d); CloseHandle(t); }
+    }
+    // La ventana activa tiene mas permisos que Mando PC, asi que Windows no le deja pasar el raton ni las teclas
+    public static bool VentanaAdmin() {
+      uint pid; IntPtr v = GetForegroundWindow(); if (v == IntPtr.Zero || GetWindowThreadProcessId(v, out pid) == 0) return false;
+      IntPtr p = OpenProcess(0x1000, false, pid); if (p == IntPtr.Zero) return false; // sin datos no se avisa: puede ser un juego con antitrampas
+      try { if (miNivel < 0) miNivel = Nivel(GetCurrentProcess()); return miNivel >= 0 && Nivel(p) > miNivel; } finally { CloseHandle(p); }
     }
 
     // ---------- ventanas en el ordenador ----------
@@ -810,7 +841,7 @@ header{display:flex;gap:12px;height:48px;flex:none}
 .tabs button{flex:1;background:none;border-radius:12px;color:#a9b0ba}
 .tabs button[aria-selected=true]{background:#3b434f;color:#f2f0ea}
 #pw,#vp{width:48px;flex:none;border-radius:16px}#pw{color:#ff9d7a}#pw svg,#vp svg{width:24px;height:24px}
-#s{position:absolute;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 68px);z-index:2;background:#ff9d7a;color:#14171c;border-radius:12px;padding:8px 16px;font-size:15px;white-space:nowrap;pointer-events:none}
+#s{position:absolute;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 68px);z-index:2;background:#ff9d7a;color:#14171c;border-radius:12px;padding:8px 16px;font-size:15px;width:max-content;max-width:calc(100% - 32px);text-align:center;text-wrap:balance;pointer-events:none}
 #s:empty{display:none}
 #simple{flex:1;min-height:0;display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:1fr 2fr 1fr 1fr;gap:12px}
 .w{grid-column:1/-1}.h{grid-column:span 3}.t{grid-column:span 2}
@@ -932,7 +963,7 @@ function open_(){clearTimeout(retry);if(ws){ws.onclose=ws.onmessage=ws.onopen=nu
  var w=ws=new WebSocket('ws://'+location.host+location.pathname.replace(/[^\/]*$/,'')+'ws');
  var to=setTimeout(function(){if(w.readyState!=1&&w==ws)fail()},4000);
  w.onopen=function(){clearTimeout(to);alive=Date.now();say('');w.send('h')};
- w.onmessage=function(e){alive=Date.now();if(e.data[0]=='h'&&e.data!='hib'){if(ver&&ver!=e.data)location.reload();ver=e.data}if(e.data=='nohib')say('La hibernación está desactivada en este ordenador',4000);if(e.data=='w')say('Acéptalo con el ratón o el teclado del ordenador',3000);if(e.data=='ok')say('Hecho',2000)};
+ w.onmessage=function(e){alive=Date.now();if(e.data[0]=='h'&&e.data!='hib'){if(ver&&ver!=e.data)location.reload();ver=e.data}if(e.data=='nohib')say('La hibernación está desactivada en este ordenador',4000);if(e.data=='w')say('Acéptalo con el ratón o el teclado del ordenador',3000);if(e.data=='adm')say('Ventana de administrador: usa el ratón del PC',3000);if(e.data=='ok')say('Hecho',2000)};
  w.onclose=function(){clearTimeout(to);fail()}}
 function fail(){say('No encuentro el ordenador');clearTimeout(retry);retry=setTimeout(open_,1500)}
 function tx(m){if(ws&&ws.readyState==1){ws.send(m);return true}return false}
@@ -3447,15 +3478,15 @@ iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAA0zklEQVR4nO29eZxdR3nn/Xuqzjl37127
 #---FIN raton.png---
 #---manifest.json---
 {
- "version": 13,
- "novedades": "El permiso para ver la pantalla ya no se cierra al cambiar de apartado en el m\u00f3vil.",
+ "version": 14,
+ "novedades": "El m\u00f3vil avisa cuando hay delante una ventana de administrador, donde Windows no deja usar el mando.",
  "files": {
   "servidor.ps1": "7803a0dd84338cc0dd2a5c105b59c3b84333ee8c9821ecd5fe2ef425d84f21cd",
-  "servidor.cs": "fbcdbad811ae25ae938c70c939750dce96be644d9c0c96ed7f66897e41d80b32",
-  "pantalla.cs": "a9dda1a157da6b4caf012e57f86bf3bb6695b3953e1297665bc3cec33467be93",
+  "servidor.cs": "41572790cacc80fe3faa442b746c1f84f4d558be38b3f6dc1258a593917bb7b6",
+  "pantalla.cs": "cae483e2fa42ed09bb15ebc259889b885f84843565644882f75e957d6d9958f3",
   "actualizar.ps1": "e6e4eb435b182eb5612139f5dc0cc8a0b3edde8fc4702ef0ad8ef2c79a089cfc",
   "desinstalar.ps1": "20de4f8c8d415011ed06147ce12bdd0a4ffc570f8ab2eed1adb29ec12f2c558c",
-  "mando.html": "c5bce40a06798f2e83ba2840c0cf03b0cc7df69bd36da806401f7243697c7b9c",
+  "mando.html": "2a0b2931780f00b4da586c257308727b76918d0269ec7c273a33bd1fe95e5c53",
   "conectar.html": "c2b1aec9e7f786eff8a08d4b4a3d1c2aa3b71a5f9a6b02957c851a1ebbe36b99",
   "esperar.html": "47d45585db25088d7fed30214ce192c8f231c92b82be85668c7b5b16a025b7ee",
   "icono.png": "a0d2eef9a0337b7a677071988a0a03ce5d7a840b487bf1b731af778083c5143b",

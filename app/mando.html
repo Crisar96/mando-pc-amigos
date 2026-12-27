@@ -17,7 +17,7 @@ header{display:flex;gap:12px;height:48px;flex:none}
 .tabs button{flex:1;background:none;border-radius:12px;color:#a9b0ba}
 .tabs button[aria-selected=true]{background:#3b434f;color:#f2f0ea}
 #pw,#vp{width:48px;flex:none;border-radius:16px}#pw{color:#ff9d7a}#pw svg,#vp svg{width:24px;height:24px}
-#s{position:absolute;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 68px);z-index:2;background:#ff9d7a;color:#14171c;border-radius:12px;padding:8px 16px;font-size:15px;white-space:nowrap;pointer-events:none}
+#s{position:absolute;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 68px);z-index:2;background:#ff9d7a;color:#14171c;border-radius:12px;padding:8px 16px;font-size:15px;width:max-content;max-width:calc(100% - 32px);text-align:center;text-wrap:balance;pointer-events:none}
 #s:empty{display:none}
 #simple{flex:1;min-height:0;display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:1fr 2fr 1fr 1fr;gap:12px}
 .w{grid-column:1/-1}.h{grid-column:span 3}.t{grid-column:span 2}
@@ -139,7 +139,7 @@ function open_(){clearTimeout(retry);if(ws){ws.onclose=ws.onmessage=ws.onopen=nu
  var w=ws=new WebSocket('ws://'+location.host+location.pathname.replace(/[^\/]*$/,'')+'ws');
  var to=setTimeout(function(){if(w.readyState!=1&&w==ws)fail()},4000);
  w.onopen=function(){clearTimeout(to);alive=Date.now();say('');w.send('h')};
- w.onmessage=function(e){alive=Date.now();if(e.data[0]=='h'&&e.data!='hib'){if(ver&&ver!=e.data)location.reload();ver=e.data}if(e.data=='nohib')say('La hibernación está desactivada en este ordenador',4000);if(e.data=='w')say('Acéptalo con el ratón o el teclado del ordenador',3000);if(e.data=='ok')say('Hecho',2000)};
+ w.onmessage=function(e){alive=Date.now();if(e.data[0]=='h'&&e.data!='hib'){if(ver&&ver!=e.data)location.reload();ver=e.data}if(e.data=='nohib')say('La hibernación está desactivada en este ordenador',4000);if(e.data=='w')say('Acéptalo con el ratón o el teclado del ordenador',3000);if(e.data=='adm')say('Ventana de administrador: usa el ratón del PC',3000);if(e.data=='ok')say('Hecho',2000)};
  w.onclose=function(){clearTimeout(to);fail()}}
 function fail(){say('No encuentro el ordenador');clearTimeout(retry);retry=setTimeout(open_,1500)}
 function tx(m){if(ws&&ws.readyState==1){ws.send(m);return true}return false}

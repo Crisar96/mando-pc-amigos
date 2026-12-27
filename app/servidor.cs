@@ -117,11 +117,13 @@ namespace MandoPC {
       }
     }
     static void Session(Stream st) {
-      bool[] held = new bool[2];
+      bool[] held = new bool[2]; int visto = Environment.TickCount - 500;
       try {
         while (true) {
           string m = Leer(st), r = null; if (m == null) return;
           try { r = Command(m, held); } catch (FormatException) { } catch (OverflowException) { } catch (IndexOutOfRangeException) { }
+          // Windows no deja usar el mando en ventanas de administrador, y SendInput no lo dice. Se mira despues de cumplir la orden, para no retrasarla
+          if (r == null && Environment.TickCount - visto >= 500) { visto = Environment.TickCount; if (Sistema.VentanaAdmin()) r = "adm"; }
           if (r != null) Texto(st, r);
         }
       } finally { for (int i = 0; i < 2; i++) if (held[i]) Button(i, false); }
