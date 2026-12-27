@@ -1,14 +1,14 @@
 {
- "version": 15,
- "novedades": "El mando funciona tambi\u00e9n con juegos y programas de administrador. Te pedir\u00e1 permiso una vez en el ordenador.",
+ "version": 17,
+ "novedades": "En Pantalla puedes cancelar la petici\u00f3n de permiso y desconectarte tocando otra vez el icono del monitor.",
  "files": {
   "servidor.ps1": "dcab7cc5bf69512f7fba1edede34651e1e623f1b19788bfddd5a63ba75ac6ceb",
   "servidor.cs": "1ba9bf78be91e2e05049f0850a2d4fb3187195b4c7141ab773950600ab2ca9b3",
-  "pantalla.cs": "a9dda1a157da6b4caf012e57f86bf3bb6695b3953e1297665bc3cec33467be93",
+  "pantalla.cs": "34bb213d22a2b531b6f135f05e127c7d93b53d8f14cfd98597a1a6e8ccc5b871",
   "actualizar.ps1": "b5b9aa699c23da2b2468cf21aaed096b944067f95a46b4975cabba34409378ee",
   "elevar.ps1": "2c6f6d3942d050deceed9ca60abf1afc0325c43fd95cee5ac47d4fc001a2db67",
   "desinstalar.ps1": "2248d36545d6791649bd8c65ba0857e2b6bacfb4006ded0221b999e8a4874a88",
-  "mando.html": "ca958819230af679c01fa7e8ca8c8d865df91eb9492a7fd0fc2b6aaf03d0e161",
+  "mando.html": "10ed7cf40c317320b4b6c6f78130b97e6776f1bc5bbf723c5452035dc251b7c9",
   "conectar.html": "c2b1aec9e7f786eff8a08d4b4a3d1c2aa3b71a5f9a6b02957c851a1ebbe36b99",
   "esperar.html": "47d45585db25088d7fed30214ce192c8f231c92b82be85668c7b5b16a025b7ee",
   "icono.png": "a0d2eef9a0337b7a677071988a0a03ce5d7a840b487bf1b731af778083c5143b",

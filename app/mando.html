@@ -27,20 +27,25 @@ header{display:flex;gap:12px;height:48px;flex:none}
 #pad{flex:1;touch-action:none;display:grid;place-items:center;color:#7f8894;font-weight:500;font-size:15px}
 #scr{width:48px;touch-action:none;display:grid;place-items:center;padding:20px 0}
 #scr i{width:5px;height:100%;border-radius:3px;background:#4a5462}#scr.on i{background:#f2b84b}
-/* apartado Pantalla: usa la misma tira de teclas y el mismo teclado que Raton */
-#pan{flex:1;min-height:0;display:flex;background:#1d2127;border-radius:18px;overflow:hidden;position:relative}
+/* apartado Pantalla: solo la imagen, de lado a lado, y debajo teclado y pantalla completa. Sin teclas rapidas */
+#pan{flex:1;min-height:0;display:flex;margin:0 -16px;position:relative}
 #vis{flex:1;min-width:0;position:relative;overflow:hidden;touch-action:none}
 #cv{position:absolute;left:0;top:0;transform-origin:0 0}
 #cur{position:absolute;left:0;top:0;width:22px;height:22px;margin:-2px 0 0 -4px;fill:#fff;stroke:#000;stroke-width:1.5;pointer-events:none}
 #aro{position:absolute;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;border:3px solid #37dd9d;pointer-events:none}
 #vm{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:18px;text-align:center;overflow:auto}
 #vm p{margin:0;max-width:340px;line-height:1.4;font-weight:500}#vm b{font-size:44px;letter-spacing:.12em;line-height:1}#vm button{height:50px;flex:none;padding:0 24px}
-#scp{width:44px;touch-action:none;display:grid;place-items:center;padding:20px 0}#scp i{width:5px;height:100%;border-radius:3px;background:#4a5462}#scp.on i{background:#f2b84b}
-.ver .pad,.ver .mb,.ver .win,#raton:not(.ver) #pan,#sal,#mon{display:none}.ver #keys .kw{display:flex}.ver #mon.hay{display:flex}
-#sal,#mon{width:48px;flex:none;border-radius:13px}#sal svg,#mon svg{width:24px;height:24px}
-@media(orientation:landscape) and (max-height:480px){.vv header{display:none}.vv #app{max-width:none;padding:8px calc(env(safe-area-inset-right) + 8px) 8px calc(env(safe-area-inset-left) + 8px)}
-.vv #s{top:16px}.ver{flex-direction:row!important}.ver .bar{flex-direction:column;width:58px;height:auto}.ver #sal{display:flex}.ver .bar>button{width:100%!important;height:44px}
-.ver #keys{flex-direction:column;min-height:0;overflow:hidden auto;margin:0!important;padding:0!important}.ver #keys button{width:100%!important;height:42px;padding:0 4px;font-size:12px;white-space:normal;touch-action:pan-y}.ver #cross{right:68px;bottom:0}}
+.ver .pad,.ver .mb,.ver .win,.ver #keys,#raton:not(.ver) #pan,#ful,#mon,#raton:not(.ver) #kb span,#ful .menos,.gc #ful .mas,.ver:not(.con) #kb,.ver:not(.con) #mon,.ver:not(.con) .bar{display:none}
+.ver #ful,.ver #mon.hay,.gc #ful .menos{display:flex}
+#ful,#mon,.ver #kb{width:auto;flex:1;border-radius:13px;flex-direction:row;font-size:15px;white-space:nowrap}#ful svg,#mon svg,.ver #kb svg{width:22px;height:22px}#mon{flex:none;padding:0 16px}#ful{flex:1.5}@media(max-width:350px){#ful,.ver #kb{font-size:13px}#mon{padding:0 12px}}
+.kbd #ful{display:none}.kbd .ver #kb span{display:none}.gc.gc .kbd #ful{display:flex}.gc .kbd #kb{flex:none;width:58px}
+/* pantalla completa. gc: esta puesta; gr: se ve en grande, con un solo boton, el del teclado; rot: el movil sigue de pie y se gira la pagina.
+   Al abrir el teclado aparece el de salir. El boton va en la esquina, donde no estan ni la isla ni la barra de inicio del iPhone */
+html.gr[data-t]{background:#000}.gr #bg,.gr header{display:none}
+html.gr #app{max-width:none;padding:0}.gr #pan{margin:0}.gr #s{top:16px}
+html.gr.rot #app{right:auto;width:100dvh;height:100vw;margin:0;transform-origin:0 0;transform:translateX(100vw) rotate(90deg)}
+.gr .ver .bar{display:flex!important;position:absolute;right:16px;bottom:20px;z-index:2;flex-direction:column-reverse;height:auto}.gr .kbd .bar{bottom:8px}
+.gr .bar>button{width:44px!important;height:44px;flex:none!important;padding:0!important}.gr .bar span,.gr body:not(.kbd) .con #ful,.gr body:not(.kbd) #mon.mon{display:none}
 .mb{display:flex;gap:10px;height:60px;flex:none}.mb button{flex:1;touch-action:none;font-size:15px}
 .bar{display:flex;gap:10px;height:46px;flex:none}
 #keys{flex:1;min-width:0;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
@@ -76,8 +81,8 @@ html[data-t]{background:var(--base)}[data-t] body{background:none;color:var(--fg
 [data-t] .tabs button{background:none;box-shadow:none;color:var(--mut)}
 [data-t] .tabs button[aria-selected=true]{background:var(--sel);color:var(--self);box-shadow:var(--ss)}
 [data-t] #pw{color:var(--pw)}[data-t] #vp[aria-pressed=true]{background:var(--ac);color:var(--acf)}
-[data-t] .pad,[data-t] #pan{background:var(--pan);box-shadow:var(--ps)}
-[data-t] #pad{color:var(--mut)}[data-t] #scr i,[data-t] #scp i{background:var(--line)}[data-t] #scr.on i,[data-t] #scp.on i{background:var(--ac)}
+[data-t] .pad{background:var(--pan);box-shadow:var(--ps)}
+[data-t] #pad{color:var(--mut)}[data-t] #scr i{background:var(--line)}[data-t] #scr.on i{background:var(--ac)}
 [data-t] #keys{margin:-14px 0;padding:14px 0}[data-t] #keys button.fx{width:calc((100% - 46px)/5)}
 [data-t] #keys button.arm,[data-t] #kb.on,[data-t] .sp .on{background:var(--ac);color:var(--acf)}
 [data-t] #sh,[data-t] #cross{background:var(--sheet);color:var(--fg)}[data-t] #sh p{color:var(--mut)}
@@ -122,9 +127,9 @@ html[data-t]{background:var(--base)}[data-t] body{background:none;color:var(--fg
 <button class="t" data-k="173"><svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/></svg>Silencio</button>
 <button class="t" data-k="175" data-r><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>Subir</button></div>
 <div id="raton" hidden><div class="pad"><div id="pad"><span id="hint">Desliza para mover, toca para hacer clic</span></div><div id="scr" aria-label="Scroll"><i></i></div></div>
-<div id="pan"><div id="vis"><canvas id="cv" hidden></canvas><svg id="cur" viewBox="0 0 24 24" hidden><path d="M4 2l15 12-7 .8L8.5 21z"/></svg><div id="aro" hidden></div><div id="vm"></div></div><div id="scp" aria-label="Scroll"><i></i></div></div>
+<div id="pan"><div id="vis"><canvas id="cv" hidden></canvas><svg id="cur" viewBox="0 0 24 24" hidden><path d="M4 2l15 12-7 .8L8.5 21z"/></svg><div id="aro" hidden></div><div id="vm"></div></div></div>
 <div class="mb"><button data-b="0" aria-label="Clic izquierdo"></button><button data-b="1" aria-label="Clic derecho"></button></div>
-<div class="bar"><button id="sal" aria-label="Salir de la pantalla"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><div id="keys"></div><button id="mon" aria-label="Cambiar de monitor"><svg viewBox="0 0 24 24"><path d="M2 6h13v9H2zM18 9h4v9H9M6 19h5"/></svg></button><button id="kb" aria-label="Teclado"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button></div>
+<div class="bar"><div id="keys"></div><button id="mon" class="mon" aria-label="Cambiar de monitor"><svg viewBox="0 0 24 24"><path d="M2 6h13v9H2zM18 9h4v9H9M6 19h5"/></svg></button><button id="kb" aria-label="Teclado"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span>Teclado</span></button><button id="ful" aria-label="Pantalla completa"><svg class="mas" viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg><svg class="menos" viewBox="0 0 24 24"><path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/></svg><span id="fut">Pantalla completa</span></button></div>
 <div class="win" id="win"></div><div id="cross" role="group" aria-label="Flechas" hidden></div>
 <form id="f"><input id="in" type="text" aria-label="Escribir en el ordenador" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="enter"></form></div></div>
 <div id="ov" hidden><div id="sh" role="dialog" aria-modal="true"></div></div>
@@ -148,9 +153,25 @@ setInterval(ping,5000);
 document.addEventListener('visibilitychange',function(){if(document.hidden)return;if(!ws||ws.readyState!=1)open_();else ping()});
 open_();
 // ---- pestañas ----
-function view(v){put('v',v);$('simple').hidden=v!='simple';$('raton').hidden=v=='simple';$('raton').classList.toggle('ver',v=='pantalla');document.body.classList.toggle('vv',v=='pantalla');$('vp').setAttribute('aria-pressed',v=='pantalla');if(window.vis)pantalla();all('.tabs button').forEach(function(b){b.setAttribute('aria-selected',b.dataset.v==v)})}
+function view(v){put('v',v);$('simple').hidden=v!='simple';$('raton').hidden=v=='simple';$('raton').classList.toggle('ver',v=='pantalla');if(v!='pantalla')chica(null);modo();$('vp').setAttribute('aria-pressed',v=='pantalla');if(window.vis)pantalla();all('.tabs button').forEach(function(b){b.setAttribute('aria-selected',b.dataset.v==v)})}
 all('.tabs button').forEach(function(b){b.onclick=function(){view(b.dataset.v)}});view(get('v','simple'));
-$('vp').onclick=function(){view('pantalla')};$('sal').onclick=function(){view('raton')};
+// El icono abre Pantalla y, si ya se esta viendo, desconecta. El margen es para que un doble toque al entrar no desconecte
+var abierta=0;
+$('vp').onclick=function(){if(get('v','')!='pantalla'){abierta=Date.now();view('pantalla')}else if(kses&&vw&&vw.readyState==1&&Date.now()-abierta>1000){kses='';put('mk','');vw.send('f');vmsg('Desconectando…')}};
+// ---- pantalla completa ----
+// full: true o false si se ha pulsado el boton; null, lo que toque segun como este el movil
+// iPhone no deja girar la pantalla desde una pagina: si sigue de pie, se gira la pagina (rot). En Android se pide el giro de verdad
+var full,tumbado;
+function modo(){var l=innerWidth>innerHeight,h=document.documentElement.classList;
+ if(l!==tumbado){tumbado=l;if(!l||full===false)full=null}
+ var k=document.body.classList.contains('kbd'),g=$('raton').classList.contains('ver')&&(full===true||full!==false&&l&&innerHeight<=480);
+ h.toggle('gc',g);$('fut').textContent=g?'Salir':'Pantalla completa';$('ful').setAttribute('aria-label',g?'Salir de pantalla completa':'Pantalla completa');
+ if(!l&&k)g=false; // de pie, el teclado del movil saldria de lado: se endereza mientras se escribe
+ h.toggle('gr',g);h.toggle('rot',g&&!l)}
+function chica(v){full=v;if(document.fullscreenElement)document.exitFullscreen().catch(function(){})}
+$('ful').onclick=function(){if(document.documentElement.classList.contains('gc')){inp.blur();chica(false)}else{full=true;
+  if(/Android/.test(navigator.userAgent)&&document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().then(function(){return screen.orientation.lock('landscape')}).catch(function(){})}modo()};
+document.addEventListener('fullscreenchange',function(){if(!document.fullscreenElement&&full){full=null;modo()}});
 // ---- simple (mantener pulsado repite volumen y avance) ----
 function press(b,f,rp){var t,rep=false,stop=function(){clearTimeout(t)};
  b.addEventListener('pointerdown',function(){rep=false;if(rp)t=setTimeout(function g(){rep=true;f();t=setTimeout(g,140)},450)});
@@ -197,7 +218,7 @@ var vv=window.visualViewport;
 // iOS, abierto desde la pantalla de inicio, a veces da menos altura que la pantalla y corta lo que pase de ahi.
 // En ese caso la barra de inicio del iPhone ya queda fuera, y no hay que dejarle hueco.
 function corto(){return navigator.standalone===true&&innerHeight>innerWidth&&$('sat').offsetHeight>0&&innerHeight<Math.max(screen.width,screen.height)-20}
-function fit(){var a=$('app').style,k=document.body.classList.contains('kbd');cross(false);
+function fit(){var a=$('app').style,k=document.body.classList.contains('kbd');cross(false);modo();
  if(vv&&k){a.height=vv.height+'px';a.top=vv.offsetTop+'px'}else{a.height='';a.top=''}
  document.documentElement.classList.toggle('corto',corto())}
 fit();window.addEventListener('resize',fit);
@@ -220,11 +241,11 @@ all('.mb button').forEach(function(b){var n=b.dataset.b,m=0,id=null;
  var up=function(e){if(e.pointerId!==id)return;id=null;b.classList.remove('on');if(m){if(e.type=='pointerup')click(n)}else{tx('u'+n);clean()}};
  b.addEventListener('pointerup',up);b.addEventListener('pointercancel',up);b.addEventListener('contextmenu',function(e){e.preventDefault()})});
 // ---- franja de scroll: dedo arriba, sube ----
-[$('scr'),$('scp')].forEach(function(scr){var S=null;
+var scr=$('scr'),S=null;
 scr.addEventListener('pointerdown',function(e){e.preventDefault();if(S)return;S={id:e.pointerId,y:e.clientY,a:0};try{scr.setPointerCapture(S.id)}catch(_){}scr.classList.add('on')});
 scr.addEventListener('pointermove',function(e){if(!S||e.pointerId!=S.id)return;S.a+=(S.y-e.clientY)*5;S.y=e.clientY;var n=Math.trunc(S.a/40)*40;if(n){tx('s'+n);S.a-=n}});
-['pointerup','pointercancel'].forEach(function(t){scr.addEventListener(t,function(e){if(S&&e.pointerId==S.id){S=null;scr.classList.remove('on')}})})});
-[pad,$('scr'),$('scp'),$('vis')].concat([].slice.call(all('.mb button'))).forEach(function(x){x.addEventListener('touchstart',function(e){if(!e.target.closest('#vm'))e.preventDefault()},{passive:false})});
+['pointerup','pointercancel'].forEach(function(t){scr.addEventListener(t,function(e){if(S&&e.pointerId==S.id){S=null;scr.classList.remove('on')}})});
+[pad,scr,$('vis')].concat([].slice.call(all('.mb button'))).forEach(function(x){x.addEventListener('touchstart',function(e){if(!e.target.closest('#vm'))e.preventDefault()},{passive:false})});
 // ---- pantalla: permiso y clave ----
 // Sin https el navegador no da cifrado, asi que va aqui: SHA-256, Diffie-Hellman (RFC 3526, grupo 14) y ChaCha20 (RFC 8439)
 function sha(s){var K=[],H=[],n=2,i,j,w=[],b=[],x;function fr(v){return(v-Math.floor(v))*4294967296|0}
@@ -249,25 +270,26 @@ function descifra(kh,buf){var d=new Uint8Array(buf),v=new DataView(buf),e=new Ui
 // ---- pantalla: conexion ----
 var vis=$('vis'),cv=$('cv'),vw=null,vt,kses='',mon=0,nmon=1,IW=0,IH=0,z=1,ox=0,oy=0,CX=-1,CY=-1,yo=get('mid','');
 if(!yo){yo=azar(16);put('mid',yo)}
-function vmsg(t,b,f,cod){var m=$('vm');m.textContent='';m.hidden=!t;if(!t)return;var p=document.createElement('p');p.textContent=t;m.appendChild(p);if(cod){p=document.createElement('b');p.textContent=cod;m.appendChild(p)}if(b)m.appendChild(btn(b,'',f));$('cv').hidden=$('cur').hidden=true;IW=0}
+function vmsg(t,b,f,cod){var m=$('vm');m.textContent='';m.hidden=!t;if(!t)return;var p=document.createElement('p');p.textContent=t;m.appendChild(p);if(cod){p=document.createElement('b');p.textContent=cod;m.appendChild(p)}if(b)m.appendChild(btn(b,'',f));$('cv').hidden=$('cur').hidden=true;$('raton').classList.remove('con');IW=0}
 function vcierra(){clearTimeout(vt);if(vw){vw.onclose=vw.onmessage=vw.onopen=null;try{vw.close()}catch(e){}vw=null}}
 var pend=null; // mientras el ordenador pregunta, la conexion sigue abierta aunque se cambie de apartado
 function pantalla(){if(pend&&pend==vw&&vw.readyState==1)return;pend=null;vcierra();if(get('v','')!='pantalla'||document.hidden)return;
  if(!IW)vmsg('Conectando…');
  var w=vw=new WebSocket('ws://'+location.host+location.pathname.replace(/[^\/]*$/,'')+'ver'),k=get('mk',''),sec,fin=false;w.binaryType='arraybuffer';
- function otra(){vt=setTimeout(pantalla,1500)}
- function pide(){pend=w;sec=BigInt('0x'+azar(32));w.send('d'+yo+','+(/iPad/.test(navigator.userAgent)?'iPad':/iPhone/.test(navigator.userAgent)?'iPhone':/Android/.test(navigator.userAgent)?'Android':'Movil')+','+elev(BigInt(2),sec).toString(16));vmsg('Preguntando al ordenador…')}
+ kses='';function otra(){vt=setTimeout(pantalla,1500)}
+ function pide(){pend=w;sec=BigInt('0x'+azar(32));w.send('d'+yo+','+(/iPad/.test(navigator.userAgent)?'iPad':/iPhone/.test(navigator.userAgent)?'iPhone':/Android/.test(navigator.userAgent)?'Android':'Movil')+','+elev(BigInt(2),sec).toString(16));vmsg('Preguntando al ordenador…','Cancelar',cancela)}
+ function cancela(){pend=null;IW=0;pantalla()} // al cerrarse la conexion, el ordenador quita la pregunta
  function sin(t){vmsg(t,'Pedir permiso',function(){if(w.readyState==1)pide();else{IW=0;pantalla()}})}
  w.onopen=function(){w.send('a'+yo)};
  w.onclose=function(){if(w!=vw||fin)return;pend=null;if(!IW)vmsg('Conectando…');otra()};
- w.onmessage=function(e){var d=e.data;if(typeof d!='string'){foto(w,descifra(kses,d));return}
+ w.onmessage=function(e){var d=e.data;if(typeof d!='string'){if(kses)foto(w,descifra(kses,d));return}
   var c=d[0],a=d.slice(1);if(c=='y'||c=='x')pend=null;
-  if(c=='n')sin('Para ver la pantalla, este móvil necesita permiso. Se da una sola vez, desde el ordenador.');
+  if(c=='n'){k='';sin('Para ver la pantalla, este móvil necesita permiso desde el ordenador.')};
   if(c=='r'){kses=sha(k+a+'clave');w.send('p'+sha(k+a+'prueba'))}
-  if(c=='b'){k=sha(elev(BigInt('0x'+a),sec).toString(16));vmsg('Mira el ordenador. Si sale este mismo número, pulsa «Permitir» con su ratón.','','',('000'+parseInt(sha(k+'codigo').slice(0,4),16)%10000).slice(-4))}
+  if(c=='b'){k=sha(elev(BigInt('0x'+a),sec).toString(16));vmsg('Mira el ordenador. Si sale este mismo número, pulsa «Permitir» con su ratón.','Cancelar',cancela,('000'+parseInt(sha(k+'codigo').slice(0,4),16)%10000).slice(-4))}
   if(c=='y'){put('mk',k);if(get('v','')=='pantalla')w.send('a'+yo);else{view('pantalla')}}
   if(c=='x'){sin('No se ha dado permiso desde el ordenador.');if(get('v','')!='pantalla'){say('No se ha dado permiso desde el ordenador',3000);pantalla()}}
-  if(c=='z'){vmsg('Esperando al ordenador…');vt=setTimeout(function(){if(w==vw&&w.readyState==1)pide()},1500)}
+  if(c=='z'){vmsg('Esperando al ordenador…','Cancelar',cancela);vt=setTimeout(function(){if(w==vw&&w.readyState==1)pide()},1500)}
   if(c=='q'){fin=true;vmsg('Se ha cortado desde el ordenador.','Volver a pedir permiso',pantalla)}
   if(c=='o')sig(w);
   if(c=='l'){vmsg('Windows no deja ver esta parte: la pantalla está bloqueada o hay un aviso de permiso. Sigue desde el ordenador.');sig(w)}}}
@@ -276,8 +298,8 @@ function sig(w){if(w.readyState==1)w.send('n'+mon+','+Math.min(2560,Math.max(128
 function foto(w,d){nmon=d[0];CX=d[1]?(d[2]<<8|d[3])/65535:-1;CY=(d[4]<<8|d[5])/65535;var W=d[6]<<8|d[7],H=d[8]<<8|d[9];$('mon').classList.toggle('hay',nmon>1);if(mon>=nmon)mon=0;
  if(d.length<=10){pinta();sig(w);return}
  var u=URL.createObjectURL(new Blob([d.subarray(10)],{type:'image/jpeg'})),i=new Image();
- i.onload=function(){URL.revokeObjectURL(u);if(w!=vw)return;if(cv.width!=i.width||cv.height!=i.height){cv.width=i.width;cv.height=i.height}cv.getContext('2d').drawImage(i,0,0);
-  if(IW!=W||IH!=H){IW=W;IH=H;z=1;ox=oy=0}cv.hidden=false;$('vm').hidden=true;pinta();sig(w)};
+ i.onload=function(){URL.revokeObjectURL(u);if(w!=vw||!kses)return;if(cv.width!=i.width||cv.height!=i.height){cv.width=i.width;cv.height=i.height}cv.getContext('2d').drawImage(i,0,0);
+  if(IW!=W||IH!=H){IW=W;IH=H;z=1;ox=oy=0}cv.hidden=false;$('vm').hidden=true;$('raton').classList.add('con');pinta();sig(w)};
  i.onerror=function(){URL.revokeObjectURL(u);if(w==vw){vcierra();vt=setTimeout(pantalla,1500)}};i.src=u}
 // ---- pantalla: zoom. z=1 es la pantalla entera; ox,oy, la esquina de la imagen ----
 function escala(){return Math.min(vis.clientWidth/IW,vis.clientHeight/IH)*z}
@@ -288,17 +310,19 @@ function pinta(){if(!IW)return;var e=escala(),w=IW*e,h=IH*e,W=vis.clientWidth,H=
 if(window.ResizeObserver)new ResizeObserver(pinta).observe(vis);
 // ---- pantalla: gestos ----
 var D={},nd=0,G=null,ult=0,ux=0,uy=0;
-function sitio(x,y){var e=escala(),r=vis.getBoundingClientRect(),a=(x-r.left-ox)/(IW*e),b=(y-r.top-oy)/(IH*e);if(!IW||a<0||b<0||a>1||b>1)return false;tx('a'+mon+','+Math.round(a*65535)+','+Math.round(b*65535));CX=a;CY=b;pinta();return true}
-function dos(){var k=Object.keys(D),a=D[k[0]],b=D[k[1]],r=vis.getBoundingClientRect();return{x:(a.x+b.x)/2-r.left,y:(a.y+b.y)/2-r.top,d:Math.max(20,Math.hypot(a.x-b.x,a.y-b.y))}}
+// Donde cae el dedo dentro de vis, tambien con la pagina girada
+function dedo(e){var r=vis.getBoundingClientRect();return document.documentElement.classList.contains('rot')?{x:e.clientY-r.top,y:r.right-e.clientX}:{x:e.clientX-r.left,y:e.clientY-r.top}}
+function sitio(x,y){var e=escala(),a=(x-ox)/(IW*e),b=(y-oy)/(IH*e);if(!IW||a<0||b<0||a>1||b>1)return false;tx('a'+mon+','+Math.round(a*65535)+','+Math.round(b*65535));CX=a;CY=b;pinta();return true}
+function dos(){var k=Object.keys(D),a=D[k[0]],b=D[k[1]];return{x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.max(20,Math.hypot(a.x-b.x,a.y-b.y))}}
 vis.addEventListener('pointerdown',function(e){if(e.target.closest('#vm'))return;e.preventDefault();if(nd>1)return;try{vis.setPointerCapture(e.pointerId)}catch(_){}
- D[e.pointerId]={x:e.clientX,y:e.clientY};nd++;
+ var p=dedo(e);D[e.pointerId]=p;nd++;
  if(nd==2){clearTimeout(G.lp);G.multi=dos();return}
- G={x:e.clientX,y:e.clientY,a:0,mv:false};G.lp=setTimeout(function(){G.largo=true;if(sitio(G.x,G.y)){click(1);if(navigator.vibrate)navigator.vibrate(15);var r=vis.getBoundingClientRect(),o=$('aro');o.style.left=G.x-r.left+'px';o.style.top=G.y-r.top+'px';o.hidden=false}},500)});
-vis.addEventListener('pointermove',function(e){var q=D[e.pointerId];if(!q||!G)return;var dx=e.clientX-q.x,dy=e.clientY-q.y;
- if(G.multi){q.x=e.clientX;q.y=e.clientY;if(nd<2||!IW)return;var n=dos(),m=G.multi,v=Math.min(8,Math.max(1,z*n.d/m.d)),f=v/z;ox=n.x-(m.x-ox)*f;oy=n.y-(m.y-oy)*f;z=v;G.multi=n;pinta();return}
+ G={x:p.x,y:p.y,a:0,mv:false};G.lp=setTimeout(function(){G.largo=true;if(sitio(G.x,G.y)){click(1);if(navigator.vibrate)navigator.vibrate(15);var o=$('aro');o.style.left=G.x+'px';o.style.top=G.y+'px';o.hidden=false}},500)});
+vis.addEventListener('pointermove',function(e){var q=D[e.pointerId];if(!q||!G)return;var p=dedo(e),dx=p.x-q.x,dy=p.y-q.y;
+ if(G.multi){q.x=p.x;q.y=p.y;if(nd<2||!IW)return;var n=dos(),m=G.multi,v=Math.min(8,Math.max(1,z*n.d/m.d)),f=v/z;ox=n.x-(m.x-ox)*f;oy=n.y-(m.y-oy)*f;z=v;G.multi=n;pinta();return}
  if(G.largo)return;
- if(!G.mv){if(Math.hypot(e.clientX-G.x,e.clientY-G.y)<9)return;G.mv=true;clearTimeout(G.lp);if(z<=1)G.fuera=!sitio(G.x,G.y)}
- q.x=e.clientX;q.y=e.clientY;
+ if(!G.mv){if(Math.hypot(p.x-G.x,p.y-G.y)<9)return;G.mv=true;clearTimeout(G.lp);if(z<=1)G.fuera=!sitio(G.x,G.y)}
+ q.x=p.x;q.y=p.y;
  if(z>1){ox+=dx;oy+=dy;pinta()}else if(!G.fuera){G.a+=dy*4;var s=Math.trunc(G.a/40)*40;if(s){tx('s'+s);G.a-=s}}});
 function suelta(e){if(!D[e.pointerId])return;delete D[e.pointerId];nd--;var g=G;clearTimeout(g.lp);$('aro').hidden=true;
  if(nd||g.multi||g.mv||g.largo||e.type!='pointerup')return;

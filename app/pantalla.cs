@@ -75,6 +75,11 @@ namespace MandoPC {
             dentro = true; cifra = new Cifra(Sha(clave + sal + "clave")); cam = new Camara();
             lock (llave) { viendo.Add(id); cortados.Remove(id); Avisar(); }
             Servidor.Texto(st, "o");
+          } else if (s[0] == 'f' && dentro) {
+            // Desconectar desde el movil: se olvida su permiso, como con Cortar
+            Cortar(id); dentro = false; sal = null; cam.Dispose(); cam = null;
+            lock (llave) { viendo.Remove(id); Avisar(); }
+            Servidor.Texto(st, "n");
           } else if (s[0] == 'd' && !dentro) Pedir(c, st, a);
           else if (s[0] == 'n' && dentro) {
             string[] p = a.Split(',');
@@ -303,7 +308,7 @@ namespace MandoPC {
         f.TopMost = true; f.BackColor = Fondo; f.ForeColor = Color.White; f.ClientSize = new Size(440, 286);
         f.Controls.Add(Letrero("\u00bfDejar que este m\u00f3vil vea la pantalla?", 14, FontStyle.Bold, 20, 16, 400, 30));
         Label n = Letrero(cod, 30, FontStyle.Bold, 20, 52, 400, 58); n.ForeColor = Verde; f.Controls.Add(n);
-        f.Controls.Add(Letrero(nombre + ". Comprueba que en el m\u00f3vil sale este mismo n\u00famero. Solo se pregunta una vez.\n\nResponde con el rat\u00f3n o el teclado del ordenador: el mando est\u00e1 en pausa.", 10, FontStyle.Regular, 22, 114, 400, 106));
+        f.Controls.Add(Letrero(nombre + ". Comprueba que en el m\u00f3vil sale este mismo n\u00famero. Vale hasta que se desconecte.\n\nResponde con el rat\u00f3n o el teclado del ordenador: el mando est\u00e1 en pausa.", 10, FontStyle.Regular, 22, 114, 400, 106));
         Button no = Boton("No", Color.FromArgb(59, 67, 79), Color.White, 20, 232, 195, 38), ok = Boton("Permitir", Verde, Color.FromArgb(4, 48, 34), 225, 232, 195, 38);
         no.Font = ok.Font = new Font("Segoe UI", 11, FontStyle.Bold); ok.Enabled = false; no.TabIndex = 0; ok.TabIndex = 1;
         no.Click += delegate { f.Close(); }; ok.Click += delegate { si = true; f.Close(); }; f.Controls.Add(no); f.Controls.Add(ok); f.CancelButton = no;
