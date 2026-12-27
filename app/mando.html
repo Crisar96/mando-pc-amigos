@@ -139,7 +139,7 @@ function open_(){clearTimeout(retry);if(ws){ws.onclose=ws.onmessage=ws.onopen=nu
  var w=ws=new WebSocket('ws://'+location.host+location.pathname.replace(/[^\/]*$/,'')+'ws');
  var to=setTimeout(function(){if(w.readyState!=1&&w==ws)fail()},4000);
  w.onopen=function(){clearTimeout(to);alive=Date.now();say('');w.send('h')};
- w.onmessage=function(e){alive=Date.now();if(e.data[0]=='h'&&e.data!='hib'){if(ver&&ver!=e.data)location.reload();ver=e.data}if(e.data=='nohib')say('La hibernación está desactivada en este ordenador',4000);if(e.data=='w')say('Acéptalo con el ratón o el teclado del ordenador',3000);if(e.data=='adm')say('Ventana de administrador: usa el ratón del PC',3000);if(e.data=='ok')say('Hecho',2000)};
+ w.onmessage=function(e){alive=Date.now();if(e.data[0]=='h'&&e.data!='hib'){if(ver&&ver!=e.data)location.reload();ver=e.data}if(e.data=='nohib')say('La hibernación está desactivada en este ordenador',4000);if(e.data=='w')say('Acéptalo con el ratón o el teclado del ordenador',3000);if(e.data=='ok')say('Hecho',2000)};
  w.onclose=function(){clearTimeout(to);fail()}}
 function fail(){say('No encuentro el ordenador');clearTimeout(retry);retry=setTimeout(open_,1500)}
 function tx(m){if(ws&&ws.readyState==1){ws.send(m);return true}return false}

@@ -16,7 +16,7 @@ try {
   }
   Write-Host 'Instalando Mando PC...'
   Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { ($_.CommandLine -like '*MandoPC\servidor.ps1*' -or $_.CommandLine -like '*MandoPC\actualizar.ps1*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-  foreach ($f in 'manifest.json','actualizar.ps1','servidor.ps1','servidor.cs','pantalla.cs','mando.html','conectar.html','esperar.html','desinstalar.ps1') { [IO.File]::WriteAllText((Join-Path $dir $f), (Sec $f), $u8) }
+  foreach ($f in 'manifest.json','actualizar.ps1','elevar.ps1','servidor.ps1','servidor.cs','pantalla.cs','mando.html','conectar.html','esperar.html','desinstalar.ps1') { [IO.File]::WriteAllText((Join-Path $dir $f), (Sec $f), $u8) }
   foreach ($f in 'icono.png','raton.png') { [IO.File]::WriteAllBytes((Join-Path $dir $f), [Convert]::FromBase64String((Sec $f).Trim())) }
   # Un .ico es una cabecera de 22 bytes seguida del PNG de 256 x 256
   $p = [IO.File]::ReadAllBytes((Join-Path $dir 'raton.png')); $ico = Join-Path $dir 'raton.ico'
@@ -24,9 +24,12 @@ try {
   $k = Join-Path $dir 'clave.txt'
   if (-not (Test-Path $k)) { [IO.File]::WriteAllText($k, [Guid]::NewGuid().ToString('N').Substring(0, 12)) }
 
-  Write-Host 'Windows te va a pedir permiso para que el movil pueda conectarse. Pulsa Si.'
+  Write-Host 'Windows te va a pedir permiso para que el movil pueda conectarse y manejar cualquier programa. Pulsa Si.'
   try {
-    Start-Process cmd.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '/c netsh advfirewall firewall delete rule name="Mando PC" & netsh advfirewall firewall add rule name="Mando PC" dir=in action=allow protocol=TCP localport=8765 remoteip=localsubnet profile=any'
+    # elevar.ps1 abre el puerto del mando en la wifi de casa y deja puesto el ayudante para los programas de administrador
+    $r = Join-Path $dir 'elevar.ps1'; $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($r))) -replace '-', ''; $yo = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $o = '$b=[IO.File]::ReadAllBytes(''' + $r.Replace("'", "''") + '''); if(([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace ''-'','''') -ne ''' + $h + '''){exit 3}; $quien=''' + $yo + '''; iex ([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))'
+    Start-Process (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -Command "' + $o + '"')
   } catch { Write-Host 'AVISO: sin ese permiso puede que el movil no conecte. Si pasa, ejecuta otra vez este archivo.' -ForegroundColor Yellow }
 
   $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -62,7 +65,7 @@ try {
 $ErrorActionPreference = 'Stop'
 $token = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'clave.txt')).Trim()
 $code = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'servidor.cs')) + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'pantalla.cs'))
-if ($env:MANDO_TEST) { Add-Type -TypeDefinition $code -CompilerOptions '/langversion:5', '/define:MANDO_PRUEBA' } else { Add-Type -TypeDefinition $code -ReferencedAssemblies System.Drawing, System.Windows.Forms, System.Numerics }
+if ($env:MANDO_TEST) { Add-Type -TypeDefinition $code -CompilerOptions '/langversion:5', '/define:MANDO_PRUEBA' } else { Add-Type -TypeDefinition $code -ReferencedAssemblies System.Core, System.Drawing, System.Windows.Forms, System.Numerics }
 $ver = [string]([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'manifest.json')) | ConvertFrom-Json).version
 [MandoPC.Servidor]::Run($PSScriptRoot, $token, $ver, 8765, [bool]$env:MANDO_TEST)
 
@@ -87,6 +90,39 @@ namespace MandoPC {
   [StructLayout(LayoutKind.Explicit)] public struct Union { [FieldOffset(0)] public MouseIn m; [FieldOffset(0)] public KeyIn k; }
   [StructLayout(LayoutKind.Sequential)] public struct Input { public uint type; public Union u; }
 
+#if !MANDO_PRUEBA
+  // El ayudante (elevar.ps1) tiene permisos de administrador y pulsa por el mando, que sin ellos no puede tocar esos programas.
+  // Si no esta, porque no se ha dado el permiso, el mando sigue funcionando con todo lo demas.
+  static class Ayudante {
+    static readonly object turno = new object(); static System.IO.Pipes.NamedPipeClientStream tubo;
+    public static void Buscar() {
+      string n = "MandoPC-" + System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+      Thread th = new Thread(delegate() {
+        while (true) {
+          if (tubo == null) {
+            System.IO.Pipes.NamedPipeClientStream t = new System.IO.Pipes.NamedPipeClientStream(".", n, System.IO.Pipes.PipeDirection.Out);
+            try { t.Connect(100); lock (turno) tubo = t; } catch (Exception) { t.Dispose(); }
+          }
+          Thread.Sleep(2000);
+        }
+      });
+      th.IsBackground = true; th.Start();
+    }
+    public static bool Enviar(List<Input> l) {
+      if (tubo == null) return false;
+      byte[] b = new byte[1 + l.Count * 20]; b[0] = (byte)l.Count; int o = 1;
+      foreach (Input i in l) {
+        int[] v = i.type == 0 ? new int[] { 0, i.u.m.dx, i.u.m.dy, unchecked((int)i.u.m.data), (int)i.u.m.flags } : new int[] { 1, i.u.k.vk, i.u.k.scan, 0, (int)i.u.k.flags };
+        Buffer.BlockCopy(v, 0, b, o, 20); o += 20;
+      }
+      lock (turno) {
+        if (tubo == null) return false;
+        try { tubo.Write(b, 0, b.Length); return true; } catch (Exception) { tubo.Dispose(); tubo = null; return false; }
+      }
+    }
+  }
+#endif
+
   public static class Servidor {
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, Input[] i, int size);
     [DllImport("user32.dll")] static extern uint MapVirtualKey(uint c, uint t);
@@ -102,6 +138,9 @@ namespace MandoPC {
     public static void Run(string d, string t, string v, int p, bool tst) {
       dir = d; token = t; ver = v; port = p; test = tst; Pantalla.Dir = d;
       if (test) Log("INPUT " + Marshal.SizeOf(typeof(Input)));
+#if !MANDO_PRUEBA
+      Ayudante.Buscar();
+#endif
       TcpListener l = new TcpListener(IPAddress.Any, port);
       l.Start();
       while (true) {
@@ -187,13 +226,11 @@ namespace MandoPC {
       }
     }
     static void Session(Stream st) {
-      bool[] held = new bool[2]; int visto = Environment.TickCount - 500;
+      bool[] held = new bool[2];
       try {
         while (true) {
           string m = Leer(st), r = null; if (m == null) return;
           try { r = Command(m, held); } catch (FormatException) { } catch (OverflowException) { } catch (IndexOutOfRangeException) { }
-          // Windows no deja usar el mando en ventanas de administrador, y SendInput no lo dice. Se mira despues de cumplir la orden, para no retrasarla
-          if (r == null && Environment.TickCount - visto >= 500) { visto = Environment.TickCount; if (Sistema.VentanaAdmin()) r = "adm"; }
           if (r != null) Texto(st, r);
         }
       } finally { for (int i = 0; i < 2; i++) if (held[i]) Button(i, false); }
@@ -223,6 +260,9 @@ namespace MandoPC {
     }
     static void Emit(List<Input> l) {
       if (test) { foreach (Input i in l) Log(i.type == 0 ? "raton " + i.u.m.dx + " " + i.u.m.dy + " " + (int)i.u.m.data + " f" + i.u.m.flags : "tecla " + i.u.k.vk + " s" + i.u.k.scan + " f" + i.u.k.flags); return; }
+#if !MANDO_PRUEBA
+      if (Ayudante.Enviar(l)) return;
+#endif
       SendInput((uint)l.Count, l.ToArray(), Marshal.SizeOf(typeof(Input)));
     }
     static void Mover(string[] p) { Sistema.Mover(Num(p[0]), Math.Max(0, Math.Min(65535, Num(p[1]))), Math.Max(0, Math.Min(65535, Num(p[2])))); }
@@ -461,7 +501,6 @@ namespace MandoPC {
   }
   public static class Sistema {
     public static void Aviso(List<string[]> l) { string s = "aviso"; foreach (string[] x in l) s += " " + x[1]; Servidor.Log(s); }
-    public static bool VentanaAdmin() { return File.Exists(Path.Combine(Pantalla.Dir, "admin.txt")); }
     public static void Mover(int mon, int x, int y) { Servidor.Log("mover " + mon + " " + x + " " + y); }
     public static bool Preguntar(string nombre, string cod, Func<bool> ido) {
       Servidor.Log("pregunta " + nombre + " " + cod); string f = Path.Combine(Pantalla.Dir, "permiso.txt");
@@ -542,34 +581,6 @@ namespace MandoPC {
       long px = r.X + (long)x * (r.Width - 1) / 65535 - GetSystemMetrics(76), py = r.Y + (long)y * (r.Height - 1) / 65535 - GetSystemMetrics(77);
       int w = GetSystemMetrics(78), h = GetSystemMetrics(79);
       Servidor.Mouse((int)((px * 65536 + 32768) / w), (int)((py * 65536 + 32768) / h), 0, 0xC001);
-    }
-
-    // ---------- ventana de administrador ----------
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr v, out uint pid);
-    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint acceso, bool h, uint pid);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint acceso, out IntPtr t);
-    [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr t, int clase, IntPtr d, int n, out int usado);
-    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
-    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint i);
-    static int miNivel = -1;
-    // Nivel de integridad del programa: 8192 normal, 12288 administrador. -1 si no se sabe
-    static int Nivel(IntPtr proceso) {
-      IntPtr t;
-      if (!OpenProcessToken(proceso, 8, out t)) return Marshal.GetLastWin32Error() == 5 ? int.MaxValue : -1; // acceso denegado: es de administrador
-      IntPtr d = Marshal.AllocHGlobal(256);
-      try {
-        int n; if (!GetTokenInformation(t, 25, d, 256, out n)) return -1;
-        IntPtr sid = Marshal.ReadIntPtr(d); return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)Marshal.ReadByte(GetSidSubAuthorityCount(sid)) - 1));
-      } finally { Marshal.FreeHGlobal(d); CloseHandle(t); }
-    }
-    // La ventana activa tiene mas permisos que Mando PC, asi que Windows no le deja pasar el raton ni las teclas
-    public static bool VentanaAdmin() {
-      uint pid; IntPtr v = GetForegroundWindow(); if (v == IntPtr.Zero || GetWindowThreadProcessId(v, out pid) == 0) return false;
-      IntPtr p = OpenProcess(0x1000, false, pid); if (p == IntPtr.Zero) return false; // sin datos no se avisa: puede ser un juego con antitrampas
-      try { if (miNivel < 0) miNivel = Nivel(GetCurrentProcess()); return miNivel >= 0 && Nivel(p) > miNivel; } finally { CloseHandle(p); }
     }
 
     // ---------- ventanas en el ordenador ----------
@@ -717,9 +728,28 @@ function Icono {
 function Copiar($de, $a) { Get-ChildItem -LiteralPath $de -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $a $_.Name) -Force } }
 function Vaciar($d) { if (Test-Path $d) { Remove-Item -Recurse -Force $d }; [void](New-Item -ItemType Directory $d) }
 
-# Aviso abajo a la derecha, sin quitar el foco. Vuelve al pulsar el boton o al acabar la cuenta. La X solo lo esconde
 function Avisar($version, $novedades) {
   if ($env:MANDO_TEST) { [IO.File]::AppendAllText((Join-Path $dir 'avisos.txt'), "$version $novedades`n"); return }
+  Cartel 'Mando PC: version nueva' ('Hay una versi' + [char]0xF3 + 'n nueva de Mando PC') $novedades 'Actualizar ahora' 'Se actualiza sola en {0}:{1:00}' { } $false
+}
+# El ayudante deja usar el mando con programas de administrador (elevar.ps1). Hace falta el permiso de Windows, una sola vez.
+# Se pregunta al encender el ordenador, tres veces como mucho, y solo a quien es administrador.
+function Permiso {
+  if ($env:MANDO_TEST -or (Test-Path (Join-Path $env:ProgramFiles 'MandoPC\ayudante1.exe')) -or -not (Test-Path (Join-Path $dir 'elevar.ps1'))) { return }
+  $f = Join-Path $dir 'permiso.txt'; $n = 0; if (Test-Path $f) { $n = [int][IO.File]::ReadAllText($f) }
+  if ($n -ge 3 -or -not (whoami /groups | Select-String -SimpleMatch 'S-1-5-32-544')) { return }
+  [IO.File]::WriteAllText($f, "$($n + 1)")
+  Cartel 'Mando PC: permiso' 'Usar el mando con todo' ('Para manejar juegos y programas de administrador, Windows te pedir' + [char]0xE1 + ' permiso una sola vez. Acepta con el rat' + [char]0xF3 + 'n del ordenador.') 'Dar permiso' '' { Elevar } $true
+}
+# Se comprueba la huella ya con permisos: solo se ejecuta el archivo que hay ahora, aunque otro programa lo cambie mientras se pregunta
+function Elevar {
+  $r = Join-Path $dir 'elevar.ps1'; $h = Huella ([IO.File]::ReadAllBytes($r)); $yo = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $o = '$b=[IO.File]::ReadAllBytes(''' + $r.Replace("'", "''") + '''); if(([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace ''-'','''') -ne ''' + $h + '''){exit 3}; $quien=''' + $yo + '''; iex ([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))'
+  try { Start-Process $ps -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -Command "' + $o + '"') } catch { }
+}
+
+# Cartel abajo a la derecha, sin quitar el foco. Se cierra al pulsar el boton o al acabar la cuenta. La X lo cierra o, si no, solo lo esconde
+function Cartel($nombre, $titulo, $texto, $boton, $pie, $accion, $cerrar) {
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   if (-not ('MandoPC.Aviso' -as [type])) {
     Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
@@ -735,7 +765,7 @@ namespace MandoPC { public class Aviso : Form {
   }
   $claro = [Drawing.Color]::White; $verde = [Drawing.Color]::FromArgb(55, 221, 157); $gris = [Drawing.Color]::FromArgb(169, 176, 186)
   $f = New-Object MandoPC.Aviso
-  $f.Text = 'Mando PC: version nueva'; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.TopMost = $true
+  $f.Text = $nombre; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.TopMost = $true
   $f.BackColor = [Drawing.Color]::FromArgb(20, 23, 28); $f.ForeColor = $claro; $f.ClientSize = New-Object Drawing.Size 360, 168
   function Letrero($t, $tam, $estilo, $color, $x, $y, $w, $h) {
     $l = New-Object Windows.Forms.Label; $l.Text = $t; $l.UseMnemonic = $false; $l.ForeColor = $color
@@ -745,15 +775,15 @@ namespace MandoPC { public class Aviso : Form {
     $b = New-Object Windows.Forms.Button; $b.Text = $t; $b.BackColor = $fondo; $b.ForeColor = $color; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0
     $b.Font = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]'Bold'); $b.SetBounds($x, $y, $w, $h); $f.Controls.Add($b); return $b
   }
-  [void](Letrero ('Hay una versi' + [char]0xF3 + 'n nueva de Mando PC') 11 'Bold' $claro 14 12 300 26)
-  [void](Letrero $novedades 10 'Regular' $claro 15 42 332 64)
+  [void](Letrero $titulo 11 'Bold' $claro 14 12 300 26)
+  [void](Letrero $texto 10 'Regular' $claro 15 42 332 64)
   $c = Letrero '' 9 'Regular' $gris 15 118 160 40; $c.TextAlign = 'MiddleLeft'
-  $ya = Boton 'Actualizar ahora' $verde ([Drawing.Color]::FromArgb(4, 48, 34)) 186 118 160 38
+  $ya = Boton $boton $verde ([Drawing.Color]::FromArgb(4, 48, 34)) 186 118 160 38
   $x = Boton 'X' $f.BackColor $gris 322 6 32 28
   $fin = (Get-Date).AddSeconds($Cuenta)
-  $pinta = { $q = [int][Math]::Max(0, [Math]::Ceiling(($fin - (Get-Date)).TotalSeconds)); $c.Text = 'Se actualiza sola en {0}:{1:00}' -f [Math]::Floor($q / 60), ($q % 60); if ($q -le 0) { $f.Close() } }
+  $pinta = { $q = [int][Math]::Max(0, [Math]::Ceiling(($fin - (Get-Date)).TotalSeconds)); $c.Text = $pie -f [Math]::Floor($q / 60), ($q % 60); if ($q -le 0) { $f.Close() } }
   $r = New-Object Windows.Forms.Timer; $r.Interval = 500; $r.Add_Tick($pinta)
-  $ya.Add_Click({ $f.Close() }); $x.Add_Click({ $f.Opacity = 0; $f.Left = -5000 })
+  $ya.Add_Click({ $r.Stop(); $f.Activate(); & $accion; $f.Close() }); $x.Add_Click({ if ($cerrar) { $f.Close() } else { $f.Opacity = 0; $f.Left = -5000 } })
   $a = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; $sube = 12; if ([MandoPC.Aviso]::Compartiendo()) { $sube = 170 }
   $f.Location = New-Object Drawing.Point ($a.Right - $f.Width - 12), ($a.Bottom - $f.Height - $sube)
   & $pinta; $r.Start()
@@ -795,7 +825,7 @@ function Revisar {
   return $false
 }
 
-if (-not $Una) { try { Icono } catch { }; Start-Sleep -Seconds $Espera }
+if (-not $Una) { try { Icono } catch { }; Start-Sleep -Seconds $Espera; try { Permiso } catch { } }
 $avisa = $false
 while ($true) {
   try {
@@ -813,9 +843,73 @@ while ($true) {
 }
 
 #---FIN actualizar.ps1---
+#---elevar.ps1---
+# Se ejecuta una sola vez como administrador, con el permiso de Windows que acepta la persona en el ordenador ($quien: su SID).
+# Deja en Archivos de programa un ayudante que solo mueve el raton y pulsa teclas, para que el mando valga tambien con programas de administrador.
+# El resto de Mando PC (red, paginas y actualizaciones) sigue sin permisos. Si cambia el ayudante, subir el numero de ayudante1.exe aqui y en actualizar.ps1.
+$ErrorActionPreference = 'Stop'
+$regla = 'Mando PC'
+netsh advfirewall firewall delete rule name="$regla" | Out-Null
+netsh advfirewall firewall add rule name="$regla" dir=in action=allow protocol=TCP localport=8765 remoteip=localsubnet profile=any | Out-Null
+$d = Join-Path $env:ProgramFiles 'MandoPC'; $exe = Join-Path $d 'ayudante1.exe'; $tmp = Join-Path $d 'tmp'
+Stop-ScheduledTask -TaskName 'Mando PC' -ErrorAction SilentlyContinue
+Get-Process -Name 'ayudante*' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$d\*" } | Stop-Process -Force
+Start-Sleep -Milliseconds 500
+if (Test-Path $d) { Remove-Item -Recurse -Force $d }
+[void](New-Item -ItemType Directory -Force $tmp)
+$env:TEMP = $tmp; $env:TMP = $tmp # se compila en una carpeta que solo puede tocar un administrador
+Add-Type -OutputAssembly $exe -OutputType WindowsApplication -ReferencedAssemblies System.Core -TypeDefinition @'
+using System; using System.IO; using System.IO.Pipes; using System.Runtime.InteropServices; using System.Security.AccessControl; using System.Security.Principal; using System.Threading;
+namespace MandoPC {
+  [StructLayout(LayoutKind.Sequential)] struct MouseIn { public int dx, dy; public uint data, flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct KeyIn { public ushort vk, scan; public uint flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Explicit)] struct Union { [FieldOffset(0)] public MouseIn m; [FieldOffset(0)] public KeyIn k; }
+  [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Union u; }
+  static class Ayudante {
+    [DllImport("user32.dll")] static extern uint SendInput(uint n, Input[] i, int size);
+    static bool Leer(Stream s, byte[] b, int n) { int o = 0; while (o < n) { int r = s.Read(b, o, n - o); if (r <= 0) return false; o += r; } return true; }
+    // Cada mensaje: cuantas ordenes van (1 byte) y, por cada una, cinco numeros: raton 0 o tecla 1, x o tecla, y o codigo, rueda, opciones
+    static void Atender(Stream s) {
+      byte[] b = new byte[255 * 20];
+      while (Leer(s, b, 1)) {
+        int n = b[0]; if (n == 0 || !Leer(s, b, n * 20)) return;
+        Input[] l = new Input[n];
+        for (int i = 0; i < n; i++) {
+          int o = i * 20, x = BitConverter.ToInt32(b, o + 4), y = BitConverter.ToInt32(b, o + 8); uint d = BitConverter.ToUInt32(b, o + 12), f = BitConverter.ToUInt32(b, o + 16);
+          if (BitConverter.ToInt32(b, o) == 0) { l[i].type = 0; l[i].u.m.dx = x; l[i].u.m.dy = y; l[i].u.m.data = d; l[i].u.m.flags = f; }
+          else { l[i].type = 1; l[i].u.k.vk = (ushort)x; l[i].u.k.scan = (ushort)y; l[i].u.k.flags = f; }
+        }
+        SendInput((uint)n, l, Marshal.SizeOf(typeof(Input)));
+      }
+    }
+    static void Main() {
+      SecurityIdentifier yo = WindowsIdentity.GetCurrent().User; bool primero;
+      using (Mutex m = new Mutex(true, "Local\\MandoPCAyudante", out primero)) {
+        if (!primero) return;
+        PipeSecurity p = new PipeSecurity(); // solo esta persona y solo desde este ordenador
+        p.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
+        p.AddAccessRule(new PipeAccessRule(yo, PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance, AccessControlType.Allow));
+        while (true) {
+          try { using (NamedPipeServerStream s = new NamedPipeServerStream("MandoPC-" + yo.Value, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.None, 8192, 8192, p)) { s.WaitForConnection(); Atender(s); } }
+          catch (IOException) { Thread.Sleep(500); } catch (UnauthorizedAccessException) { Thread.Sleep(5000); }
+        }
+      }
+    }
+  }
+}
+'@
+Remove-Item -Recurse -Force $tmp
+$a = New-ScheduledTaskAction -Execute $exe
+$t = New-ScheduledTaskTrigger -AtLogOn -User $quien
+$p = New-ScheduledTaskPrincipal -UserId $quien -LogonType Interactive -RunLevel Highest
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+[void](Register-ScheduledTask -TaskName 'Mando PC' -Description 'Permite usar Mando PC con programas de administrador' -Action $a -Trigger $t -Principal $p -Settings $s -Force)
+Start-ScheduledTask -TaskName 'Mando PC'
+
+#---FIN elevar.ps1---
 #---desinstalar.ps1---
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { ($_.CommandLine -like '*MandoPC\servidor.ps1*' -or $_.CommandLine -like '*MandoPC\actualizar.ps1*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-try { Start-Process netsh.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList 'advfirewall firewall delete rule name="Mando PC"' } catch { }
+try { Start-Process cmd.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '/c netsh advfirewall firewall delete rule name="Mando PC" & schtasks /end /tn "Mando PC" & schtasks /delete /f /tn "Mando PC" & ping -n 3 127.0.0.1 >nul & rd /s /q "%ProgramFiles%\MandoPC"' } catch { }
 Remove-Item -ErrorAction SilentlyContinue (Join-Path ([Environment]::GetFolderPath('Startup')) 'Mando PC.lnk'), (Join-Path ([Environment]::GetFolderPath('Startup')) 'Mando PC actualizaciones.lnk'), (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Mando PC.url'), (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Mando PC.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'Desinstalar Mando PC.lnk')
 Set-Location $env:TEMP
 Remove-Item -Recurse -Force (Join-Path $env:LOCALAPPDATA 'MandoPC')
@@ -963,7 +1057,7 @@ function open_(){clearTimeout(retry);if(ws){ws.onclose=ws.onmessage=ws.onopen=nu
  var w=ws=new WebSocket('ws://'+location.host+location.pathname.replace(/[^\/]*$/,'')+'ws');
  var to=setTimeout(function(){if(w.readyState!=1&&w==ws)fail()},4000);
  w.onopen=function(){clearTimeout(to);alive=Date.now();say('');w.send('h')};
- w.onmessage=function(e){alive=Date.now();if(e.data[0]=='h'&&e.data!='hib'){if(ver&&ver!=e.data)location.reload();ver=e.data}if(e.data=='nohib')say('La hibernación está desactivada en este ordenador',4000);if(e.data=='w')say('Acéptalo con el ratón o el teclado del ordenador',3000);if(e.data=='adm')say('Ventana de administrador: usa el ratón del PC',3000);if(e.data=='ok')say('Hecho',2000)};
+ w.onmessage=function(e){alive=Date.now();if(e.data[0]=='h'&&e.data!='hib'){if(ver&&ver!=e.data)location.reload();ver=e.data}if(e.data=='nohib')say('La hibernación está desactivada en este ordenador',4000);if(e.data=='w')say('Acéptalo con el ratón o el teclado del ordenador',3000);if(e.data=='ok')say('Hecho',2000)};
  w.onclose=function(){clearTimeout(to);fail()}}
 function fail(){say('No encuentro el ordenador');clearTimeout(retry);retry=setTimeout(open_,1500)}
 function tx(m){if(ws&&ws.readyState==1){ws.send(m);return true}return false}
@@ -3478,15 +3572,16 @@ iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAA0zklEQVR4nO29eZxdR3nn/Xuqzjl37127
 #---FIN raton.png---
 #---manifest.json---
 {
- "version": 14,
- "novedades": "El m\u00f3vil avisa cuando hay delante una ventana de administrador, donde Windows no deja usar el mando.",
+ "version": 15,
+ "novedades": "El mando funciona tambi\u00e9n con juegos y programas de administrador. Te pedir\u00e1 permiso una vez en el ordenador.",
  "files": {
-  "servidor.ps1": "7803a0dd84338cc0dd2a5c105b59c3b84333ee8c9821ecd5fe2ef425d84f21cd",
-  "servidor.cs": "41572790cacc80fe3faa442b746c1f84f4d558be38b3f6dc1258a593917bb7b6",
-  "pantalla.cs": "cae483e2fa42ed09bb15ebc259889b885f84843565644882f75e957d6d9958f3",
-  "actualizar.ps1": "e6e4eb435b182eb5612139f5dc0cc8a0b3edde8fc4702ef0ad8ef2c79a089cfc",
-  "desinstalar.ps1": "20de4f8c8d415011ed06147ce12bdd0a4ffc570f8ab2eed1adb29ec12f2c558c",
-  "mando.html": "2a0b2931780f00b4da586c257308727b76918d0269ec7c273a33bd1fe95e5c53",
+  "servidor.ps1": "dcab7cc5bf69512f7fba1edede34651e1e623f1b19788bfddd5a63ba75ac6ceb",
+  "servidor.cs": "1ba9bf78be91e2e05049f0850a2d4fb3187195b4c7141ab773950600ab2ca9b3",
+  "pantalla.cs": "a9dda1a157da6b4caf012e57f86bf3bb6695b3953e1297665bc3cec33467be93",
+  "actualizar.ps1": "b5b9aa699c23da2b2468cf21aaed096b944067f95a46b4975cabba34409378ee",
+  "elevar.ps1": "2c6f6d3942d050deceed9ca60abf1afc0325c43fd95cee5ac47d4fc001a2db67",
+  "desinstalar.ps1": "2248d36545d6791649bd8c65ba0857e2b6bacfb4006ded0221b999e8a4874a88",
+  "mando.html": "ca958819230af679c01fa7e8ca8c8d865df91eb9492a7fd0fc2b6aaf03d0e161",
   "conectar.html": "c2b1aec9e7f786eff8a08d4b4a3d1c2aa3b71a5f9a6b02957c851a1ebbe36b99",
   "esperar.html": "47d45585db25088d7fed30214ce192c8f231c92b82be85668c7b5b16a025b7ee",
   "icono.png": "a0d2eef9a0337b7a677071988a0a03ce5d7a840b487bf1b731af778083c5143b",

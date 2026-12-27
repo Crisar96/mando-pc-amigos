@@ -17,6 +17,39 @@ namespace MandoPC {
   [StructLayout(LayoutKind.Explicit)] public struct Union { [FieldOffset(0)] public MouseIn m; [FieldOffset(0)] public KeyIn k; }
   [StructLayout(LayoutKind.Sequential)] public struct Input { public uint type; public Union u; }
 
+#if !MANDO_PRUEBA
+  // El ayudante (elevar.ps1) tiene permisos de administrador y pulsa por el mando, que sin ellos no puede tocar esos programas.
+  // Si no esta, porque no se ha dado el permiso, el mando sigue funcionando con todo lo demas.
+  static class Ayudante {
+    static readonly object turno = new object(); static System.IO.Pipes.NamedPipeClientStream tubo;
+    public static void Buscar() {
+      string n = "MandoPC-" + System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+      Thread th = new Thread(delegate() {
+        while (true) {
+          if (tubo == null) {
+            System.IO.Pipes.NamedPipeClientStream t = new System.IO.Pipes.NamedPipeClientStream(".", n, System.IO.Pipes.PipeDirection.Out);
+            try { t.Connect(100); lock (turno) tubo = t; } catch (Exception) { t.Dispose(); }
+          }
+          Thread.Sleep(2000);
+        }
+      });
+      th.IsBackground = true; th.Start();
+    }
+    public static bool Enviar(List<Input> l) {
+      if (tubo == null) return false;
+      byte[] b = new byte[1 + l.Count * 20]; b[0] = (byte)l.Count; int o = 1;
+      foreach (Input i in l) {
+        int[] v = i.type == 0 ? new int[] { 0, i.u.m.dx, i.u.m.dy, unchecked((int)i.u.m.data), (int)i.u.m.flags } : new int[] { 1, i.u.k.vk, i.u.k.scan, 0, (int)i.u.k.flags };
+        Buffer.BlockCopy(v, 0, b, o, 20); o += 20;
+      }
+      lock (turno) {
+        if (tubo == null) return false;
+        try { tubo.Write(b, 0, b.Length); return true; } catch (Exception) { tubo.Dispose(); tubo = null; return false; }
+      }
+    }
+  }
+#endif
+
   public static class Servidor {
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, Input[] i, int size);
     [DllImport("user32.dll")] static extern uint MapVirtualKey(uint c, uint t);
@@ -32,6 +65,9 @@ namespace MandoPC {
     public static void Run(string d, string t, string v, int p, bool tst) {
       dir = d; token = t; ver = v; port = p; test = tst; Pantalla.Dir = d;
       if (test) Log("INPUT " + Marshal.SizeOf(typeof(Input)));
+#if !MANDO_PRUEBA
+      Ayudante.Buscar();
+#endif
       TcpListener l = new TcpListener(IPAddress.Any, port);
       l.Start();
       while (true) {
@@ -117,13 +153,11 @@ namespace MandoPC {
       }
     }
     static void Session(Stream st) {
-      bool[] held = new bool[2]; int visto = Environment.TickCount - 500;
+      bool[] held = new bool[2];
       try {
         while (true) {
           string m = Leer(st), r = null; if (m == null) return;
           try { r = Command(m, held); } catch (FormatException) { } catch (OverflowException) { } catch (IndexOutOfRangeException) { }
-          // Windows no deja usar el mando en ventanas de administrador, y SendInput no lo dice. Se mira despues de cumplir la orden, para no retrasarla
-          if (r == null && Environment.TickCount - visto >= 500) { visto = Environment.TickCount; if (Sistema.VentanaAdmin()) r = "adm"; }
           if (r != null) Texto(st, r);
         }
       } finally { for (int i = 0; i < 2; i++) if (held[i]) Button(i, false); }
@@ -153,6 +187,9 @@ namespace MandoPC {
     }
     static void Emit(List<Input> l) {
       if (test) { foreach (Input i in l) Log(i.type == 0 ? "raton " + i.u.m.dx + " " + i.u.m.dy + " " + (int)i.u.m.data + " f" + i.u.m.flags : "tecla " + i.u.k.vk + " s" + i.u.k.scan + " f" + i.u.k.flags); return; }
+#if !MANDO_PRUEBA
+      if (Ayudante.Enviar(l)) return;
+#endif
       SendInput((uint)l.Count, l.ToArray(), Marshal.SizeOf(typeof(Input)));
     }
     static void Mover(string[] p) { Sistema.Mover(Num(p[0]), Math.Max(0, Math.Min(65535, Num(p[1]))), Math.Max(0, Math.Min(65535, Num(p[2])))); }

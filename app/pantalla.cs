@@ -168,7 +168,6 @@ namespace MandoPC {
   }
   public static class Sistema {
     public static void Aviso(List<string[]> l) { string s = "aviso"; foreach (string[] x in l) s += " " + x[1]; Servidor.Log(s); }
-    public static bool VentanaAdmin() { return File.Exists(Path.Combine(Pantalla.Dir, "admin.txt")); }
     public static void Mover(int mon, int x, int y) { Servidor.Log("mover " + mon + " " + x + " " + y); }
     public static bool Preguntar(string nombre, string cod, Func<bool> ido) {
       Servidor.Log("pregunta " + nombre + " " + cod); string f = Path.Combine(Pantalla.Dir, "permiso.txt");
@@ -249,34 +248,6 @@ namespace MandoPC {
       long px = r.X + (long)x * (r.Width - 1) / 65535 - GetSystemMetrics(76), py = r.Y + (long)y * (r.Height - 1) / 65535 - GetSystemMetrics(77);
       int w = GetSystemMetrics(78), h = GetSystemMetrics(79);
       Servidor.Mouse((int)((px * 65536 + 32768) / w), (int)((py * 65536 + 32768) / h), 0, 0xC001);
-    }
-
-    // ---------- ventana de administrador ----------
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr v, out uint pid);
-    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint acceso, bool h, uint pid);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint acceso, out IntPtr t);
-    [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr t, int clase, IntPtr d, int n, out int usado);
-    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
-    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint i);
-    static int miNivel = -1;
-    // Nivel de integridad del programa: 8192 normal, 12288 administrador. -1 si no se sabe
-    static int Nivel(IntPtr proceso) {
-      IntPtr t;
-      if (!OpenProcessToken(proceso, 8, out t)) return Marshal.GetLastWin32Error() == 5 ? int.MaxValue : -1; // acceso denegado: es de administrador
-      IntPtr d = Marshal.AllocHGlobal(256);
-      try {
-        int n; if (!GetTokenInformation(t, 25, d, 256, out n)) return -1;
-        IntPtr sid = Marshal.ReadIntPtr(d); return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)Marshal.ReadByte(GetSidSubAuthorityCount(sid)) - 1));
-      } finally { Marshal.FreeHGlobal(d); CloseHandle(t); }
-    }
-    // La ventana activa tiene mas permisos que Mando PC, asi que Windows no le deja pasar el raton ni las teclas
-    public static bool VentanaAdmin() {
-      uint pid; IntPtr v = GetForegroundWindow(); if (v == IntPtr.Zero || GetWindowThreadProcessId(v, out pid) == 0) return false;
-      IntPtr p = OpenProcess(0x1000, false, pid); if (p == IntPtr.Zero) return false; // sin datos no se avisa: puede ser un juego con antitrampas
-      try { if (miNivel < 0) miNivel = Nivel(GetCurrentProcess()); return miNivel >= 0 && Nivel(p) > miNivel; } finally { CloseHandle(p); }
     }
 
     // ---------- ventanas en el ordenador ----------

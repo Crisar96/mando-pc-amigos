@@ -74,9 +74,28 @@ function Icono {
 function Copiar($de, $a) { Get-ChildItem -LiteralPath $de -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $a $_.Name) -Force } }
 function Vaciar($d) { if (Test-Path $d) { Remove-Item -Recurse -Force $d }; [void](New-Item -ItemType Directory $d) }
 
-# Aviso abajo a la derecha, sin quitar el foco. Vuelve al pulsar el boton o al acabar la cuenta. La X solo lo esconde
 function Avisar($version, $novedades) {
   if ($env:MANDO_TEST) { [IO.File]::AppendAllText((Join-Path $dir 'avisos.txt'), "$version $novedades`n"); return }
+  Cartel 'Mando PC: version nueva' ('Hay una versi' + [char]0xF3 + 'n nueva de Mando PC') $novedades 'Actualizar ahora' 'Se actualiza sola en {0}:{1:00}' { } $false
+}
+# El ayudante deja usar el mando con programas de administrador (elevar.ps1). Hace falta el permiso de Windows, una sola vez.
+# Se pregunta al encender el ordenador, tres veces como mucho, y solo a quien es administrador.
+function Permiso {
+  if ($env:MANDO_TEST -or (Test-Path (Join-Path $env:ProgramFiles 'MandoPC\ayudante1.exe')) -or -not (Test-Path (Join-Path $dir 'elevar.ps1'))) { return }
+  $f = Join-Path $dir 'permiso.txt'; $n = 0; if (Test-Path $f) { $n = [int][IO.File]::ReadAllText($f) }
+  if ($n -ge 3 -or -not (whoami /groups | Select-String -SimpleMatch 'S-1-5-32-544')) { return }
+  [IO.File]::WriteAllText($f, "$($n + 1)")
+  Cartel 'Mando PC: permiso' 'Usar el mando con todo' ('Para manejar juegos y programas de administrador, Windows te pedir' + [char]0xE1 + ' permiso una sola vez. Acepta con el rat' + [char]0xF3 + 'n del ordenador.') 'Dar permiso' '' { Elevar } $true
+}
+# Se comprueba la huella ya con permisos: solo se ejecuta el archivo que hay ahora, aunque otro programa lo cambie mientras se pregunta
+function Elevar {
+  $r = Join-Path $dir 'elevar.ps1'; $h = Huella ([IO.File]::ReadAllBytes($r)); $yo = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $o = '$b=[IO.File]::ReadAllBytes(''' + $r.Replace("'", "''") + '''); if(([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace ''-'','''') -ne ''' + $h + '''){exit 3}; $quien=''' + $yo + '''; iex ([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))'
+  try { Start-Process $ps -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -Command "' + $o + '"') } catch { }
+}
+
+# Cartel abajo a la derecha, sin quitar el foco. Se cierra al pulsar el boton o al acabar la cuenta. La X lo cierra o, si no, solo lo esconde
+function Cartel($nombre, $titulo, $texto, $boton, $pie, $accion, $cerrar) {
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   if (-not ('MandoPC.Aviso' -as [type])) {
     Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
@@ -92,7 +111,7 @@ namespace MandoPC { public class Aviso : Form {
   }
   $claro = [Drawing.Color]::White; $verde = [Drawing.Color]::FromArgb(55, 221, 157); $gris = [Drawing.Color]::FromArgb(169, 176, 186)
   $f = New-Object MandoPC.Aviso
-  $f.Text = 'Mando PC: version nueva'; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.TopMost = $true
+  $f.Text = $nombre; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.TopMost = $true
   $f.BackColor = [Drawing.Color]::FromArgb(20, 23, 28); $f.ForeColor = $claro; $f.ClientSize = New-Object Drawing.Size 360, 168
   function Letrero($t, $tam, $estilo, $color, $x, $y, $w, $h) {
     $l = New-Object Windows.Forms.Label; $l.Text = $t; $l.UseMnemonic = $false; $l.ForeColor = $color
@@ -102,15 +121,15 @@ namespace MandoPC { public class Aviso : Form {
     $b = New-Object Windows.Forms.Button; $b.Text = $t; $b.BackColor = $fondo; $b.ForeColor = $color; $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0
     $b.Font = New-Object Drawing.Font 'Segoe UI', 10, ([Drawing.FontStyle]'Bold'); $b.SetBounds($x, $y, $w, $h); $f.Controls.Add($b); return $b
   }
-  [void](Letrero ('Hay una versi' + [char]0xF3 + 'n nueva de Mando PC') 11 'Bold' $claro 14 12 300 26)
-  [void](Letrero $novedades 10 'Regular' $claro 15 42 332 64)
+  [void](Letrero $titulo 11 'Bold' $claro 14 12 300 26)
+  [void](Letrero $texto 10 'Regular' $claro 15 42 332 64)
   $c = Letrero '' 9 'Regular' $gris 15 118 160 40; $c.TextAlign = 'MiddleLeft'
-  $ya = Boton 'Actualizar ahora' $verde ([Drawing.Color]::FromArgb(4, 48, 34)) 186 118 160 38
+  $ya = Boton $boton $verde ([Drawing.Color]::FromArgb(4, 48, 34)) 186 118 160 38
   $x = Boton 'X' $f.BackColor $gris 322 6 32 28
   $fin = (Get-Date).AddSeconds($Cuenta)
-  $pinta = { $q = [int][Math]::Max(0, [Math]::Ceiling(($fin - (Get-Date)).TotalSeconds)); $c.Text = 'Se actualiza sola en {0}:{1:00}' -f [Math]::Floor($q / 60), ($q % 60); if ($q -le 0) { $f.Close() } }
+  $pinta = { $q = [int][Math]::Max(0, [Math]::Ceiling(($fin - (Get-Date)).TotalSeconds)); $c.Text = $pie -f [Math]::Floor($q / 60), ($q % 60); if ($q -le 0) { $f.Close() } }
   $r = New-Object Windows.Forms.Timer; $r.Interval = 500; $r.Add_Tick($pinta)
-  $ya.Add_Click({ $f.Close() }); $x.Add_Click({ $f.Opacity = 0; $f.Left = -5000 })
+  $ya.Add_Click({ $r.Stop(); $f.Activate(); & $accion; $f.Close() }); $x.Add_Click({ if ($cerrar) { $f.Close() } else { $f.Opacity = 0; $f.Left = -5000 } })
   $a = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; $sube = 12; if ([MandoPC.Aviso]::Compartiendo()) { $sube = 170 }
   $f.Location = New-Object Drawing.Point ($a.Right - $f.Width - 12), ($a.Bottom - $f.Height - $sube)
   & $pinta; $r.Start()
@@ -152,7 +171,7 @@ function Revisar {
   return $false
 }
 
-if (-not $Una) { try { Icono } catch { }; Start-Sleep -Seconds $Espera }
+if (-not $Una) { try { Icono } catch { }; Start-Sleep -Seconds $Espera; try { Permiso } catch { } }
 $avisa = $false
 while ($true) {
   try {
